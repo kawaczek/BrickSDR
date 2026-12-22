@@ -23,6 +23,11 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   100 MHz, with carry). Holding the D-pad tunes smoothly.
 - **Marker** — B turns on an orange line on the waterfall, the D-pad moves
   it onto a station, pressing B again centers it.
+- **Spectrum zoom** — hold B and use D-pad left/right to zoom the window
+  out/in (1024/512/256/100/50 kHz). The sample rate follows the window
+  down to 256 kS/s, so FFT bins really narrow (2 kHz → 500 Hz); WFM keeps
+  the sample rate its channel needs (512 kS/s above 200 kHz bandwidth)
+  and zoom crops the display, so audio and RDS keep working.
 - **Bandwidth (channel width)** on L2/R2: WFM 80–320 kHz, NFM 5–25 kHz,
   AM 3–15 kHz. The FIR channel filter actually uses this width.
 - **Favorite frequencies** (like the Frequency Manager in SDR#) — persistent
@@ -41,8 +46,8 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
-- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit
-  and squelch are saved to `state.json` and restored at startup.
+- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
+  squelch and zoom are saved to `state.json` and restored at startup.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
@@ -75,7 +80,8 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | L2 / R2 | bandwidth (channel width) − / + |
 | Y (short) | mode: spectrum → WFM → NFM → AM |
 | Y (hold >600 ms) | squelch adjustment: D-pad up/down or L2/R2 threshold, B/Y done |
-| B | marker on the waterfall / back from screens (never closes the app) |
+| B (short) | marker on the waterfall / back from screens (never closes the app) |
+| B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, B done |
 | A | menu: favorites, band presets, tools, squelch, help |
 | START | add current frequency to favorites |
 | MENU | record audio to WAV (press again to stop) |
@@ -85,7 +91,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 The menu also has a **Squelch** item (same adjustment) and
 **Help / button map** with this table on screen.
 
-A keyboard works too (arrows, Enter/Z=A, Esc/X=B, W=Y incl. hold,
+A keyboard works too (arrows, Enter/Z=A, Esc/X/B=B incl. hold, W=Y incl. hold,
 Q=step, A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=squelch).
 
 ## Installing on Trimui Brick / Knulli

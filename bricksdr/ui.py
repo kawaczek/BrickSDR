@@ -16,7 +16,8 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      DIGIT_DIM, FFT_N, GAINS, GREEN, GRID, MODES, MUTED,
                      ORANGE, PANEL, PANEL_SEL, PEAK, RED, SELFTEST, SPEC_BG,
                      SQUELCH_LEVELS, STEPS, TEXT, TRACE, TRACE_FILL,
-                     fmt_bandwidth, fmt_freq, fmt_squelch, fmt_step)
+                     fmt_bandwidth, fmt_freq, fmt_span, fmt_squelch,
+                     fmt_step)
 
 
 class Fonts:
@@ -246,15 +247,13 @@ def _draw_top_panel(app):
               "SQUELCH", sql_txt, sql_col)
 
     # status: dongle + lines/s + pause/tuning/audio
-    parts = []
+    parts = ["span %s" % fmt_span(app.view_span_hz())]
     if wf.fps and not wf.paused:
         parts.append("%.0f lines/s" % wf.fps)
     if wf.paused:
         parts.append("PAUSED")
     if getattr(app, "tuning", False):
         parts.append("tuning…")
-    if mode != "off" and not wf.paused:
-        parts.append("audio %s" % mode)
     rec = getattr(app, "recorder", None)
     if rec is not None and rec.active:
         parts.append("REC %.0f s" % rec.elapsed)
@@ -266,6 +265,9 @@ def _draw_top_panel(app):
         t = f.sm.render(" · ".join(parts), True,
                         RED if (rec is not None and rec.active) else MUTED)
     dongle_txt = app.dongle_txt
+    if "USB" in dongle_txt and t is not None:
+        # short form so span/lines status keeps its room
+        dongle_txt = dongle_txt[dongle_txt.index("USB"):]
     avail = rw - (t.get_width() + 12 if t else 0)
     while dongle_txt and f.sm.size(dongle_txt)[0] > avail:
         dongle_txt = dongle_txt[:-2].rstrip() + "…"
@@ -283,7 +285,8 @@ def _channel_shading(app, x0, width, y0, y1):
     mode = MODES[app.mode_idx]
     if mode == "off" or not wf.sample_rate:
         return
-    bw_px = int(app.current_bandwidth(mode) / float(wf.sample_rate) * width)
+    bw_px = int(app.current_bandwidth(mode)
+                / float(app.view_span_hz()) * width)
     bw_px = max(3, min(width, bw_px))
     cx = x0 + width // 2
     shade = pygame.Surface((bw_px, y1 - y0), pygame.SRCALPHA)
@@ -346,16 +349,21 @@ def draw_waterfall(app):
     lo = hi = None
     if wf.spec_line:
         line = wf.spec_line
-        lo = (wf.noise_db or -60) - 8
-        hi = lo + max(24.0, min(42.0,
-                                max(line) - (wf.noise_db or -60) + 18))
-        key = (wf.line_seq, width, sy1 - sy0)
+        start_bin, bin_count = wf.crop_bounds()
+        crop = line[int(start_bin):int(start_bin + bin_count) + 1]
+        noise = wf.display_noise_db
+        if noise is None:
+            noise = wf.noise_db or -60
+        lo = noise - 8
+        hi = lo + max(24.0, min(42.0, max(crop) - noise + 18))
+        key = (wf.line_seq, width, sy1 - sy0, app.view_span_hz(),
+               wf.sample_rate)
         if getattr(app, "_spec_cache_key", None) != key:
-            per = FFT_N / float(width)
+            per = bin_count / float(width)
             pts = []
             for x in range(width):
-                a = int(x * per)
-                b = max(a + 1, int((x + 1) * per))
+                a = int(start_bin + x * per)
+                b = max(a + 1, int(start_bin + (x + 1) * per))
                 v = max(line[a:b])
                 y = (sy1 - sy0) - (v - lo) / (hi - lo) * (sy1 - sy0)
                 pts.append((x, max(0, min(sy1 - sy0, y))))
@@ -388,7 +396,7 @@ def draw_waterfall(app):
     pygame.draw.line(s, CENTER, (cx, sy0), (cx, sy1), 2)
     marker_x = None
     if getattr(app, "marker_mode", False) and wf.sample_rate:
-        frac = 0.5 + app.marker_offset / float(wf.sample_rate)
+        frac = 0.5 + app.marker_offset / float(app.view_span_hz())
         marker_x = int(x0 + max(0.0, min(1.0, frac)) * width)
         pygame.draw.line(s, ORANGE, (marker_x, sy0), (marker_x, sy1), 3)
         lab = f.sm.render(fmt_freq(app.marker_freq()), True, (20, 14, 4))
@@ -401,13 +409,14 @@ def draw_waterfall(app):
 
     # frequency scale between the spectrum and the waterfall
     fy = sy1 + 4
+    view_span = app.view_span_hz()
+    decimals = 2 if view_span > 256_000 else 3
     for i in range(9):
         frac = i / 8.0
-        f_hz = app.freq + (frac - 0.5) * wf.sample_rate
+        f_hz = app.freq + (frac - 0.5) * view_span
         xx = x0 + frac * width
         pygame.draw.line(s, GRID, (xx, fy), (xx, fy + 6), 1)
-        txt = "%.3f" % (f_hz / 1e6) if wf.sample_rate <= 512_000 \
-            else "%.2f" % (f_hz / 1e6)
+        txt = "%.*f" % (decimals, f_hz / 1e6)
         lab = f.mono_sm.render(txt, True,
                                TEXT if i == 4 else MUTED)
         s.blit(lab, (max(x0, min(x1 - lab.get_width(),
@@ -452,8 +461,13 @@ def draw_waterfall(app):
                            True, TEXT), (x0 + 14, sy0 + 6))
     if getattr(app, "squelch_edit", False):
         draw_squelch_overlay(app)
+    if getattr(app, "zoom_edit", False):
+        draw_zoom_overlay(app)
     draw_toast(app)
-    if getattr(app, "squelch_edit", False):
+    if getattr(app, "zoom_edit", False):
+        draw_footer(app, "Zoom: \u2190 out \u2192 in [B] done "
+                         "[SEL+START] exit")
+    elif getattr(app, "squelch_edit", False):
         draw_footer(app, "Squelch: ↑↓ or [L2/R2] threshold "
                          "[B] or [Y] done [SEL+START] exit")
     elif getattr(app, "scanner", None) is not None and app.scanner.active:
@@ -463,8 +477,8 @@ def draw_waterfall(app):
         draw_footer(app, "Marker: ←→ step ↑↓ x10 [B] accept to center "
                          "[A] menu/cancel [SEL+START] exit")
     else:
-        draw_footer(app, "←→ digit ↑↓ tune [Y] mode [hold Y] squelch "
-                         "[B] marker [A] menu [MENU] REC [SEL+START] exit")
+        draw_footer(app, "←→ digit ↑↓ tune [Y] mode [hold Y] SQL "
+                         "[B] marker [hold B] zoom [A] menu [SEL+START] exit")
     flip()
 
 
@@ -761,6 +775,55 @@ def draw_adsb(app):
     flip()
 
 
+def draw_zoom_overlay(app):
+    """Zoom adjustment panel (hold B): window width, level bar,
+    physical sample rate and FFT bin width."""
+    s, f = app.screen, app.fonts
+    spans = app.zoom_spans()
+    idx = max(0, min(len(spans) - 1, app.zoom_idx))
+    span = spans[idx]
+    rate = app.stream_sample_rate()
+    box = pygame.Rect(app.W // 2 - 330, 210, 660, 300)
+    shade = pygame.Surface(box.size, pygame.SRCALPHA)
+    shade.fill((10, 16, 28, 238))
+    s.blit(shade, box.topleft)
+    pygame.draw.rect(s, ACCENT, box, 3, border_radius=8)
+    s.blit(f.lg.render("ZOOM — spectrum window", True, TEXT),
+           (box.x + 32, box.y + 22))
+    big = pygame.font.SysFont("dejavusans", 56, bold=True)
+    t = big.render(fmt_span(span), True, ACCENT)
+    s.blit(t, (box.x + 32, box.y + 66))
+    mode = MODES[app.mode_idx]
+    if rate > span:
+        note = "audio rate %s" % fmt_span(rate) \
+            if mode == "WFM" else "crop of %s" % fmt_span(rate)
+    else:
+        note = "sample rate %s" % fmt_span(rate)
+    s.blit(f.md.render(note, True, MUTED), (box.x + 360, box.y + 86))
+    s.blit(f.md.render("FFT bin %.0f Hz" % (rate / float(FFT_N)),
+                       True, MUTED), (box.x + 360, box.y + 122))
+    bar = pygame.Rect(box.x + 32, box.y + 176, box.width - 64, 26)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    n = len(spans)
+    for i, sp in enumerate(spans):
+        xx = bar.x + bar.width * i // (n - 1)
+        pygame.draw.line(s, GRID, (xx, bar.y + 4), (xx, bar.bottom - 4), 1)
+        lab = f.label.render(fmt_span(sp).replace(" kHz", "k")
+                             .replace(" MHz", "M"), True,
+                             TEXT if i == idx else MUTED)
+        s.blit(lab, (max(bar.x, min(bar.right - lab.get_width(),
+                                    xx - lab.get_width() // 2)),
+                     bar.bottom + 8))
+    mx = bar.x + bar.width * idx // (n - 1)
+    pygame.draw.polygon(s, ACCENT,
+                        [(mx, bar.y - 4), (mx - 10, bar.y - 20),
+                         (mx + 10, bar.y - 20)])
+    pygame.draw.line(s, ACCENT, (mx, bar.y), (mx, bar.bottom), 3)
+    s.blit(f.sm.render("D-pad left/right — zoom out/in    B — done",
+                       True, MUTED), (box.x + 32, box.bottom - 40))
+
+
 def draw_squelch_overlay(app):
     """Big squelch adjustment panel (hold Y): threshold, level bar,
     gate state and live channel level."""
@@ -821,14 +884,15 @@ HELP_ROWS = [
     ("L2 / R2", "channel bandwidth - / + (squelch edit: threshold)"),
     ("Y (short)", "mode: spectrum / WFM / NFM / AM"),
     ("Y (hold)", "squelch adjustment — up/down or L2/R2, B/Y done"),
-    ("B", "marker on the waterfall / back (never exits)"),
+    ("B (short)", "marker on the waterfall / back (never exits)"),
+    ("B (hold)", "spectrum zoom — left/right out/in, B done"),
     ("A", "menu: favorites, presets, tools, squelch, help"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
     ("SELECT + START", "exit the app"),
-    ("Keyboard", "arrows, Enter/Z=A, Esc/X=B, W=Y (hold too), Q=step"),
-    ("", "A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=squelch"),
+    ("Keyboard", "arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), W=Y"),
+    ("", "Q=step, A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=SQL"),
 ]
 
 

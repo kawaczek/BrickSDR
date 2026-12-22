@@ -44,6 +44,31 @@ SAMPLE_RATE_SLOW = 512_000       # Hz — USB 12 Mb/s: 1.024 MS/s = 16.4 Mb/s
                                  # does not fit full-speed; 512k = 8.2
 FFT_N = 512                      # FFT-1024 in Python ~46 ms; 512 is ~4x
                                  # less CPU, a 1-2 kHz bin is still enough
+# --- spectrum zoom (hold B, D-pad left/right) ---
+# Display window widths in Hz, widest first. The physical sample
+# rate follows the window down to 256 kS/s (the lowest rate the
+# R820T/rtl_sdr and the demodulator handle reliably), so the FFT
+# bin really narrows: 2 kHz -> 1 kHz -> 500 Hz. The 100/50 kHz
+# windows are a center crop of that 256 kS/s stream. WFM keeps a
+# higher physical rate when its channel needs it (512 kS/s above
+# 200 kHz bandwidth, 256 kS/s otherwise) — zoom then crops the
+# display only and audio/RDS are untouched.
+ZOOM_SPANS = [1_024_000, 512_000, 256_000, 100_000, 50_000]
+ZOOM_SPANS_SLOW = [512_000, 256_000, 128_000, 100_000, 50_000]
+ZOOM_MIN_RATE = 256_000          # lowest physical sample rate
+
+
+def zoom_spans_for_speed(speed):
+    """Window widths for the dongle USB speed (12 Mb/s = slow)."""
+    if speed is not None and speed < 480:
+        return ZOOM_SPANS_SLOW
+    return ZOOM_SPANS
+
+
+def fmt_span(hz):
+    if hz >= 1_000_000:
+        return "%.3f MHz" % (hz / 1e6)
+    return "%d kHz" % round(hz / 1000)
 GAINS = [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7,
          20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8, 36.4, 37.2, 38.6, 40.2,
          42.1, 43.4, 43.9, 44.5, 48.0, 49.6]

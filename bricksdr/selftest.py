@@ -616,6 +616,104 @@ def run_selftest(app):
           "/tmp/bricksdr-selftest-help.png"
           % (ok_sql, ok_rec, ok_smeter, label, snr or 0, ok_state))
 
+
+    # zoom (hold B): short B = marker, hold B = zoom adjustment,
+    # D-pad left/right out/in, B done; sample rate follows the
+    # window but WFM keeps its demodulator floor. No dongle needed.
+    app.state = "waterfall"
+    app.scanner.stop()
+    app.exit_squelch_edit()
+    app.marker_mode = False
+    app.zoom_edit = False
+    app.zoom_idx = 0
+    app._usb_speed = 480
+    app.mode_idx = MODES.index("WFM")
+    app.bandwidth_idx["WFM"] = 3           # 200 kHz
+    app.freq = 100_700_000
+    real_start = app.start_stream
+    app.start_stream = lambda delay=0.4: None
+    app.b_press(now=1000.0)
+    app.b_release(now=1000.2)              # short B: marker on
+    ok_b_short = app.marker_mode and not app.zoom_edit
+    app.b_press(now=1001.0)
+    app.b_release(now=1001.2)              # short B: marker accept/off
+    ok_b_short = ok_b_short and not app.marker_mode
+    app.b_press(now=2000.0)
+    app.poll_long_press(now=2000.7)        # hold B: zoom adjustment
+    ok_b_long = app.zoom_edit and not app.marker_mode
+    app.b_release(now=2000.8)              # release: still in zoom
+    ok_b_long = ok_b_long and app.zoom_edit
+    app.on_nav(1, 0)
+    app.on_nav(1, 0)                       # right x2: 256 kHz window
+    ok_zoom_256 = app.view_span_hz() == 256_000 \
+        and app.stream_sample_rate() == 256_000
+    app.on_nav(1, 0)
+    app.on_nav(1, 0)
+    app.on_nav(1, 0)                       # right past the end: 50 kHz
+    ok_zoom_50 = app.view_span_hz() == 50_000 \
+        and app.stream_sample_rate() == 256_000
+    app.on_nav(-1, 0)                      # left: back out to 100 kHz
+    ok_zoom_out = app.view_span_hz() == 100_000
+    app.b_press(now=3000.0)                # B in zoom: done, no marker
+    app.b_release(now=3000.1)
+    ok_zoom_exit = not app.zoom_edit and not app.marker_mode
+    # WFM with 320 kHz channel keeps 512 kS/s at a 256 kHz window
+    app.bandwidth_idx["WFM"] = 6
+    app.zoom_idx = 2
+    ok_wfm_floor = app.stream_sample_rate() == 512_000
+    app.bandwidth_idx["WFM"] = 3
+    app.mode_idx = MODES.index("NFM")
+    app.zoom_idx = 4
+    ok_nfm_rate = app.stream_sample_rate() == 256_000
+    # slow USB: windows start at 512 kHz, rate capped at 512 kS/s
+    app._usb_speed = 12
+    app.zoom_idx = 0
+    ok_slow = app.view_span_hz() == 512_000 \
+        and app.stream_sample_rate() == 512_000
+    app.zoom_idx = 2
+    ok_slow = ok_slow and app.view_span_hz() == 128_000 \
+        and app.stream_sample_rate() == 256_000
+    app._usb_speed = 480
+    # marker clamps inside the zoomed window
+    app.mode_idx = MODES.index("WFM")
+    app.zoom_idx = 4                       # 50 kHz window
+    app.step_idx = STEPS.index(100_000)
+    app.on_back()                          # marker on
+    for _ in range(5):
+        app.on_nav(1, 0)
+    ok_marker_clamp = app.marker_offset == 25_000
+    app.marker_mode = False
+    app.marker_offset = 0
+    # screenshots: zoom overlay at 256 kHz and 50 kHz windows
+    import math as _math
+    app.zoom_edit = True
+    for zidx, rate, name in ((2, 256_000, "zoom-256"),
+                             (4, 256_000, "zoom-50")):
+        app.zoom_idx = zidx
+        app.waterfall.sample_rate = rate
+        app.waterfall.view_span = app.view_span_hz()
+        app.waterfall.clear_history()
+        ui.draw_waterfall(app)             # creates the surface
+        line = [-52.0 + 6.0 * _math.exp(-((i - 256) / 18.0) ** 2)
+                + (28.0 if abs(i - 256) < 14 else 0.0)
+                for i in range(512)]
+        for _ in range(40):
+            app.waterfall._push_line(line)
+        ui.draw_waterfall(app)
+        pygame.image.save(app.screen,
+                          "/tmp/bricksdr-selftest-%s.png" % name)
+    app.zoom_edit = False
+    app.zoom_idx = 0
+    del app.start_stream
+    print("selftest: zoom hold-B: short-B-marker=%s hold-B=%s "
+          "256k=%s 50k=%s out=%s B-done=%s WFM-floor=%s NFM=%s "
+          "slow-USB=%s marker-clamp=%s "
+          "-> /tmp/bricksdr-selftest-zoom-256.png "
+          "/tmp/bricksdr-selftest-zoom-50.png"
+          % (ok_b_short, ok_b_long, ok_zoom_256, ok_zoom_50,
+             ok_zoom_out, ok_zoom_exit, ok_wfm_floor, ok_nfm_rate,
+             ok_slow, ok_marker_clamp))
+
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)
     app.stop_stream()

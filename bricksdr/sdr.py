@@ -127,7 +127,9 @@ class WaterfallStream:
         self.stop_event = threading.Event()
         self.surface = None
         self.spec_line = None
-        self.noise_db = None
+        self.noise_db = None        # median of the full FFT line (S-meter)
+        self.display_noise_db = None  # median of the zoomed crop (UI scale)
+        self.view_span = SAMPLE_RATE  # visible window width, Hz (zoom)
         self.lines = 0
         self.line_seq = 0          # grows with every line (UI spectrum cache)
         self.fps = 0.0
@@ -152,14 +154,39 @@ class WaterfallStream:
                 self.surface.blit(old, (0, 0))
         return self.surface
 
+    def clear_history(self):
+        """Zoom change: old waterfall rows were drawn at the old
+        window width, so drop them instead of stretching history."""
+        self._pending.clear()
+        self.spec_line = None
+        self.noise_db = None
+        self.display_noise_db = None
+        self._times = []
+        self.fps = 0.0
+        self._span = 42.0
+        self.line_seq += 1          # invalidate the UI spectrum cache
+        if self.surface is not None:
+            self.surface.fill((5, 5, 20))
+
+    def crop_bounds(self):
+        """(start_bin, bin_count) of the visible center crop."""
+        frac = min(1.0, self.view_span / float(self.sample_rate)) \
+            if self.sample_rate else 1.0
+        count = max(8.0, FFT_N * frac)
+        return (FFT_N - count) / 2.0, count
+
     def start(self, freq_hz, gain_db, mode="off", bandwidth_hz=200000,
-              sample_rate=None, squelch_db=None, pcm_sink=None):
+              sample_rate=None, squelch_db=None, pcm_sink=None,
+              view_span=None):
         self.stop()
         if sample_rate is None:
             speed = dongle_usb_speed()
             sample_rate = SAMPLE_RATE_SLOW if (speed and speed < 480) \
                 else SAMPLE_RATE
         self.sample_rate = sample_rate
+        # visible window can be narrower than the physical stream
+        # (display crop), never wider
+        self.view_span = min(view_span or sample_rate, sample_rate)
         self.freq = freq_hz
         self.rds.clear(freq_hz)
         self.mode = mode
@@ -408,6 +435,10 @@ class WaterfallStream:
         self.spec_line = line_db
         ordered = sorted(line_db)
         self.noise_db = ordered[len(ordered) // 2]
+        start_bin, bin_count = self.crop_bounds()
+        crop = line_db[int(start_bin):int(start_bin + bin_count) + 1]
+        crop_ordered = sorted(crop)
+        self.display_noise_db = crop_ordered[len(crop_ordered) // 2]
         self.line_seq += 1
         self.last_line_at = time.time()
         self.error = ""      # lines are flowing = stream is alive
@@ -415,17 +446,19 @@ class WaterfallStream:
         if wf is not None:
             w, _h = wf.get_size()
             wf.scroll(0, 1)
-            lo = self.noise_db - 3
-            # auto-range: a weak signal (FM on an 868 antenna) is visible too;
-            # span smoothed so the scale does not jump every line
-            target = max(24.0, min(48.0, max(line_db) - self.noise_db + 14.0))
+            lo = self.display_noise_db - 3
+            # auto-range on the visible crop: a weak signal (FM on an
+            # 868 antenna) is visible too; span smoothed so the scale
+            # does not jump every line
+            target = max(24.0, min(48.0,
+                                   max(crop) - self.display_noise_db + 14.0))
             self._span += (target - self._span) * 0.15
             span = self._span
             row = array.array("B", bytes(w * 3))
-            per = FFT_N / float(w)
+            per = bin_count / float(w)
             for x in range(w):
-                a = int(x * per)
-                b = max(a + 1, int((x + 1) * per))
+                a = int(start_bin + x * per)
+                b = max(a + 1, int(start_bin + (x + 1) * per))
                 v = max(line_db[a:b])
                 t = int((v - lo) / span * 255)
                 t = 0 if t < 0 else (255 if t > 255 else t)

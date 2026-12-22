@@ -22,6 +22,10 @@ Controls (Trimui Brick / Knulli):
     SQUELCH box turns green while the gate is open). The menu
     has a Squelch item too, plus Help / button map.
   A menu (cancels the marker)   B marker: enter / accept to center
+  Hold B (>600 ms) spectrum zoom: D-pad left/right zoom out/in
+    (window 1024/512/256/100/50 kHz; the sample rate follows down
+    to 256 kS/s so FFT bins really narrow, WFM keeps the rate its
+    channel needs and zoom crops the display), B done
   (B NEVER closes the app; in menus/screens B = back)
   START add the current frequency to Favorites
   MENU record audio to WAV (recordings/, REC + time on screen;
@@ -37,7 +41,7 @@ Controls (Trimui Brick / Knulli):
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
-Keyboard: arrows, Enter/Z=A, Esc/X=B, Q=step, W=mode, A/S=gain,
+Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step, W=mode, A/S=gain,
   ,/. = channel bandwidth -/+, F=add to Favorites, Delete=delete favorite,
   R=record, [/]=squelch -/+.
 
@@ -59,8 +63,11 @@ import pygame
 from . import ui
 from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
                      FREQ_MIN, GAINS, H, MODES, OUT_DIR, RECORDINGS_DIR,
-                     SELFTEST, SQUELCH_DEFAULT_IDX, SQUELCH_LEVELS, STATE_PATH,
-                     STEPS, W, dongle_status, fmt_squelch, tool_env)
+                     SAMPLE_RATE, SAMPLE_RATE_SLOW, SELFTEST,
+                     SQUELCH_DEFAULT_IDX, SQUELCH_LEVELS, STATE_PATH,
+                     STEPS, W, ZOOM_MIN_RATE, dongle_status,
+                     dongle_usb_speed, fmt_squelch, tool_env,
+                     zoom_spans_for_speed)
 from .adsb import AdsbDecoder
 from .decoder433 import Decoder433
 from .demod import AudioDemod, helper_available
@@ -122,6 +129,12 @@ class BrickSDR:
         self._smeter_seq = -1
         self._start_pending = False   # START held: favorite on release
                                       # (so SELECT+START exits cleanly)
+        self.zoom_idx = 0             # spectrum zoom window (hold B)
+        self.zoom_edit = False        # hold B: zoom adjustment overlay
+        self._b_press_at = None       # B held since (short/long press)
+        self._b_long_fired = False    # long press already handled
+        self._b_suppress_release = False
+        self._usb_speed = dongle_usb_speed()
         self.squelch_edit = False     # hold Y: squelch adjustment overlay
         self.squelch_edit_mode = None  # mode whose threshold is edited
         self._y_press_at = None       # Y held since (short/long press)
@@ -207,6 +220,10 @@ class BrickSDR:
                                         int(data["bandwidth_idx"][mode])))
             except (KeyError, TypeError, ValueError):
                 pass
+        try:
+            self.zoom_idx = max(0, min(4, int(data["zoom_idx"])))
+        except (KeyError, TypeError, ValueError):
+            pass
         for mode in SQUELCH_DEFAULT_IDX:
             try:
                 self.squelch_idx[mode] = max(
@@ -227,6 +244,7 @@ class BrickSDR:
             "step_idx": self.step_idx,
             "bandwidth_idx": dict(self.bandwidth_idx),
             "squelch_idx": dict(self.squelch_idx),
+            "zoom_idx": self.zoom_idx,
         })
 
     def current_squelch_db(self, mode=None):
@@ -234,6 +252,68 @@ class BrickSDR:
         if mode not in SQUELCH_DEFAULT_IDX:
             return None
         return SQUELCH_LEVELS[self.squelch_idx[mode]]
+
+    # ---------- spectrum zoom (hold B) ----------
+    def zoom_spans(self):
+        return zoom_spans_for_speed(self._usb_speed)
+
+    def view_span_hz(self):
+        """Visible spectrum window width for the current zoom."""
+        spans = self.zoom_spans()
+        return spans[max(0, min(len(spans) - 1, self.zoom_idx))]
+
+    def stream_sample_rate(self):
+        """Physical sample rate for the current zoom + mode.
+
+        The rate follows the window down to ZOOM_MIN_RATE so FFT
+        bins really narrow, but never below what demodulation
+        needs: WFM keeps 512 kS/s above 200 kHz channel bandwidth
+        and 256 kS/s otherwise (RDS included); NFM/AM/spectrum
+        are fine at 256 kS/s. When the demodulator floor is above
+        the window, zoom is a display crop and audio is untouched.
+        Slow USB (12 Mb/s) caps the rate at 512 kS/s."""
+        span = self.view_span_hz()
+        if span > 512_000:
+            desired = SAMPLE_RATE
+        elif span > 256_000:
+            desired = 512_000
+        else:
+            desired = ZOOM_MIN_RATE
+        mode = MODES[self.mode_idx]
+        floor = ZOOM_MIN_RATE
+        if mode == "WFM":
+            floor = 512_000 if self.current_bandwidth(mode) > 200_000 \
+                else ZOOM_MIN_RATE
+        cap = SAMPLE_RATE_SLOW if (self._usb_speed is not None
+                                   and self._usb_speed < 480) \
+            else SAMPLE_RATE
+        return min(cap, max(desired, floor))
+
+    def adjust_zoom(self, delta):
+        """D-pad in zoom mode: right (+1) zooms in, left (-1) out."""
+        spans = self.zoom_spans()
+        new = max(0, min(len(spans) - 1, self.zoom_idx + delta))
+        if new == self.zoom_idx:
+            return False
+        self.zoom_idx = new
+        # marker stays inside the new visible window
+        half = self.view_span_hz() // 2
+        self.marker_offset = max(-half, min(half, self.marker_offset))
+        self.waterfall.view_span = min(self.view_span_hz(),
+                                       self.waterfall.sample_rate)
+        self.waterfall.clear_history()
+        self.save_state_now()
+        self.retune(delay=0.25)
+        return True
+
+    def enter_zoom_edit(self):
+        self.zoom_edit = True
+        self.marker_mode = False
+        self.marker_offset = 0
+        self.exit_squelch_edit()
+
+    def exit_zoom_edit(self):
+        self.zoom_edit = False
 
     def adjust_squelch(self, delta, mode=None):
         mode = mode or self.squelch_edit_mode or MODES[self.mode_idx]
@@ -259,6 +339,7 @@ class BrickSDR:
             mode = "WFM"
         self.squelch_edit = True
         self.squelch_edit_mode = mode
+        self.exit_zoom_edit()
         self.marker_mode = False
         self.marker_offset = 0
 
@@ -305,12 +386,55 @@ class BrickSDR:
             self.cycle_mode()
 
     def poll_long_press(self, now=None):
-        if self._y_press_at is None or self._y_long_fired:
-            return
-        if (time.time() if now is None else now) - self._y_press_at >= 0.6:
+        now = time.time() if now is None else now
+        if self._y_press_at is not None and not self._y_long_fired \
+                and now - self._y_press_at >= 0.6:
             self._y_long_fired = True
             if self.state == "waterfall" and not self.squelch_edit:
                 self.enter_squelch_edit()
+        if self._b_press_at is not None and not self._b_long_fired \
+                and now - self._b_press_at >= 0.6:
+            self._b_long_fired = True
+            if self.state == "waterfall" and not self.squelch_edit \
+                    and not self.scanner.active and not self.zoom_edit:
+                self.enter_zoom_edit()
+
+    def b_press(self, now=None):
+        """B down. On the waterfall (no scanner/squelch/zoom) start
+        timing: short press = marker on release, hold >600 ms =
+        zoom adjustment. In zoom mode B exits at once; everywhere
+        else B is the immediate back/stop it always was."""
+        if self.state == "waterfall" and self.zoom_edit:
+            self.exit_zoom_edit()
+            self._b_suppress_release = True
+            return
+        if self.state != "waterfall" or self.squelch_edit \
+                or self.scanner.active:
+            self.on_back()
+            self._b_suppress_release = True
+            return
+        if self._b_press_at is None:
+            self._b_press_at = time.time() if now is None else now
+            self._b_long_fired = False
+
+    def b_release(self, now=None):
+        if self._b_suppress_release:
+            self._b_suppress_release = False
+            return
+        if self._b_press_at is None:
+            return
+        held = (time.time() if now is None else now) - self._b_press_at
+        self._b_press_at = None
+        if self._b_long_fired:
+            self._b_long_fired = False
+            return
+        if self.state != "waterfall":
+            return
+        if held >= 0.6:
+            if not self.squelch_edit and not self.scanner.active:
+                self.enter_zoom_edit()
+        else:
+            self.on_back()              # short B: marker toggle/accept
 
     def toggle_recording(self):
         if self.recorder.active:
@@ -470,7 +594,9 @@ class BrickSDR:
             self._stream_pending = (self.freq, GAINS[self.gain_idx],
                                     MODES[self.mode_idx],
                                     self.current_bandwidth(),
-                                    self.current_squelch_db())
+                                    self.current_squelch_db(),
+                                    self.stream_sample_rate(),
+                                    self.view_span_hz())
             self.save_state_now()
             self._stream_deadline = time.time() + delay
             self.tuning = True
@@ -494,8 +620,8 @@ class BrickSDR:
                 if wait > 0:
                     self._stream_cond.wait(timeout=wait)
                     continue
-                freq, gain, mode, bandwidth, squelch_db = \
-                    self._stream_pending
+                (freq, gain, mode, bandwidth, squelch_db,
+                 sample_rate, view_span) = self._stream_pending
                 self._stream_pending = None
                 self._stream_busy = True
             try:
@@ -504,11 +630,15 @@ class BrickSDR:
                 if self.unified:
                     self.audio.status = ""
                     self.waterfall.start(freq, gain, mode, bandwidth,
+                                         sample_rate=sample_rate,
                                          squelch_db=squelch_db,
-                                         pcm_sink=self.recorder.write)
+                                         pcm_sink=self.recorder.write,
+                                         view_span=view_span)
                 elif mode == "off":
                     self.audio.status = ""
-                    self.waterfall.start(freq, gain, mode, bandwidth)
+                    self.waterfall.start(freq, gain, mode, bandwidth,
+                                         sample_rate=sample_rate,
+                                         view_span=view_span)
                 else:
                     # rtl_fm fallback: recording works, squelch does
                     # not (it lives in the C helper)
@@ -597,6 +727,7 @@ class BrickSDR:
         self.paused = False
         self.waterfall.paused = False
         self.exit_squelch_edit()
+        self.exit_zoom_edit()
         self.marker_mode = False
         self.marker_offset = 0
         self.freq = item["freq"]
@@ -806,6 +937,7 @@ class BrickSDR:
             return              # B or Y exits squelch adjustment
         if self.state == "waterfall":
             self.scanner.stop()         # A ends the scanner and opens the menu
+            self.exit_zoom_edit()       # A leaves zoom and opens the menu
             self.marker_mode = False    # A cancels the marker and opens the menu
             self.marker_offset = 0
             self.stop_stream()
@@ -816,7 +948,9 @@ class BrickSDR:
             self.start_job(self.menu_items()[self.menu_sel])
 
     def on_back(self):        # B: marker/back, NEVER exits the app
-        if self.squelch_edit:
+        if self.zoom_edit:
+            self.exit_zoom_edit()
+        elif self.squelch_edit:
             self.exit_squelch_edit()
         elif self.state == "help":
             self.state = "menu"
@@ -864,6 +998,9 @@ class BrickSDR:
         if self.squelch_edit and self.state == "waterfall":
             if dy:
                 self.adjust_squelch(dy)
+        elif self.zoom_edit and self.state == "waterfall":
+            if dx:
+                self.adjust_zoom(dx)    # right = in, left = out
         elif self.state == "waterfall" and self.scanner.active:
             # scanner takes priority: left/right (and down/up)
             # previous/next favorite
@@ -878,9 +1015,9 @@ class BrickSDR:
                 # marker takes priority: D-pad moves the line over the
                 # spectrum, not the digit or tuning; left/right by one
                 # step, up/down by 10 steps; the marker stays within
-                # the visible window (sample_rate) and tuner range
+                # the visible window (zoom span) and tuner range
                 delta = dx * step if dx else dy * step * 10
-                span = self.waterfall.sample_rate // 2
+                span = self.view_span_hz() // 2
                 self.marker_offset = max(-span, min(span,
                                                     self.marker_offset + delta))
                 self.marker_offset = max(FREQ_MIN - self.freq,
@@ -910,7 +1047,7 @@ class BrickSDR:
         if btn == 5:
             self.on_action()
         elif btn == 4:
-            self.on_back()
+            self.b_press()
         elif btn == 13 and 14 not in self._buttons_held:
             # START adds to Favorites on RELEASE, so SELECT+START
             # (exit, handled by the loop first) adds nothing.
@@ -985,8 +1122,8 @@ class BrickSDR:
                 self._nav_press(*self._ARROWS[k])
             elif k in (pygame.K_RETURN, pygame.K_z):
                 self.on_action()
-            elif k in (pygame.K_ESCAPE, pygame.K_x):
-                self.on_back()
+            elif k in (pygame.K_ESCAPE, pygame.K_x, pygame.K_b):
+                self.b_press()
             elif k == pygame.K_q:
                 self.on_button(6)
             elif k == pygame.K_w:
@@ -1012,6 +1149,8 @@ class BrickSDR:
         elif event.type == pygame.KEYUP:
             if event.key == pygame.K_w:
                 self.y_release()
+            if event.key in (pygame.K_ESCAPE, pygame.K_x, pygame.K_b):
+                self.b_release()
             self._keys_held.discard(event.key)
             if event.key in self._ARROWS and not \
                     (self._keys_held & set(self._ARROWS)):
@@ -1033,6 +1172,8 @@ class BrickSDR:
             self._buttons_held.discard(event.button)
             if event.button == 7:
                 self.y_release()
+            if event.button == 4:
+                self.b_release()
             if event.button == 13 and self._start_pending:
                 self._start_pending = False
                 if self.state in ("waterfall", "menu"):
@@ -1077,6 +1218,7 @@ class BrickSDR:
                 if time.time() >= self._dongle_next_check:
                     self._dongle_next_check = time.time() + 2.0
                     self.dongle_ok, self.dongle_txt = dongle_status()
+                    self._usb_speed = dongle_usb_speed()
                 if self.state == "running":
                     self.poll_job()
                 if self.state == "adsb":
