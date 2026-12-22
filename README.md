@@ -71,6 +71,15 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   antenna is weak at 1090 MHz — a 1090 antenna helps for ADS-B.
 - **433 MHz decoder** — live `rtl_433`: weather sensors, remotes, sockets,
   TPMS (191 protocols), frames as a readable list.
+- **MeshCore decoder** — live LoRa frame list on 869.618 MHz
+  (SF8 / BW 62.5 kHz / CR 4/8, private sync word 0x12): packet type,
+  route, hop count and path hashes, length, SNR, level and CFO.
+  Adverts show the node name and type; channel and direct-message
+  payloads are encrypted, so only their metadata is shown. The DSP
+  (preamble detection, CFO/STO synchronization, dechirp/FFT,
+  deinterleave, Hamming, dewhitening, CRC-16) runs in the C helper
+  `bin/bricksdr_meshcore` fed by `rtl_sdr` at 250 kS/s; L1/R1 adjusts
+  gain, B returns to the menu.
 - **Band presets** in the menu: CB channel 20 AM 27.205 (edge of the R820T
   range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
   and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
@@ -155,11 +164,13 @@ bricksdr/            app package (modular, no monolith)
   scanner.py         favorites scanner
   rds.py             RDS display from the C helper
   adsb.py            ADS-B / Mode S decoder
+  meshcore.py        MeshCore packet metadata + decoder pipeline
   procs.py           safe starting/killing of rtl_* processes
   ui.py              pygame screen drawing (SDR# style)
   app.py             main loop, states, buttons
   selftest.py        on-device self-test
 native/bricksdr_iq.c C helper: demodulation + FFT + RDS from one IQ stream
+native/bricksdr_meshcore.c C helper: MeshCore LoRa decoder
 bin/                 aarch64 binaries (see below)
 lib/                 aarch64 libraries
 licenses/            copyright files of third-party binaries
@@ -186,14 +197,16 @@ rtl_433 — https://github.com/merbanan/rtl_433,
 libusb — https://github.com/libusb/libusb,
 SoapySDR — https://github.com/pothosware/SoapySDR.
 
-`bin/bricksdr_iq` is this project's helper (static aarch64). Building it
-from the `native/bricksdr_iq.c` source (cross-compilation, e.g. on a Debian
-PC):
+`bin/bricksdr_iq` and `bin/bricksdr_meshcore` are this project's helpers
+(aarch64). Building them from the `native/` sources (cross-compilation,
+e.g. on a Debian PC):
 
 ```sh
 aarch64-linux-gnu-gcc -O3 -march=armv8-a+simd -mtune=cortex-a53 \
   -static -o bin/bricksdr_iq native/bricksdr_iq.c -lm
-aarch64-linux-gnu-strip bin/bricksdr_iq
+aarch64-linux-gnu-gcc -O2 -o bin/bricksdr_meshcore \
+  native/bricksdr_meshcore.c -lm
+aarch64-linux-gnu-strip bin/bricksdr_iq bin/bricksdr_meshcore
 ```
 
 The BrickSDR code (Python + C helper) is MIT-licensed — see `LICENSE`.

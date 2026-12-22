@@ -42,6 +42,7 @@ Controls (Trimui Brick / Knulli):
     D-pad left/right manually previous/next, B stop on current,
     A menu
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
+  MeshCore decoder (menu): LoRa SF8 frames 869.618 MHz, L1/R1 gain, B menu
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
 Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step (hold Q=waterfall
@@ -76,6 +77,7 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
                      zoom_spans_for_speed)
 from .adsb import AdsbDecoder
 from .decoder433 import Decoder433
+from .meshcore import MeshcoreDecoder
 from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
 from .presets import func_items, preset_items
@@ -115,7 +117,7 @@ class BrickSDR:
             self.W, self.H = w, h
         self.fonts = ui.Fonts()
         self.running = True
-        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb
+        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore
         self.dongle_ok, self.dongle_txt = dongle_status()
 
         # SDR
@@ -156,6 +158,7 @@ class BrickSDR:
         self.audio = AudioDemod()    # fallback only, without the C helper
         self.decoder = Decoder433()
         self.adsb = AdsbDecoder()
+        self.meshcore = MeshcoreDecoder()
         self.scanner = FavoriteScanner()
 
         # Favorites (Frequency Manager) + toast message
@@ -966,6 +969,15 @@ class BrickSDR:
             self.job = item
             self.state = "adsb"
             return
+        if item["kind"] == "meshcore":
+            if not self.meshcore.start(GAINS[self.gain_idx]):
+                self.show_text("MeshCore decoder — error",
+                               ["Failed to start MeshCore decoder:",
+                                self.meshcore.error])
+                return
+            self.job = item
+            self.state = "meshcore"
+            return
         if item["kind"] == "decoder":
             if not self.decoder.start():
                 self.show_text("433 MHz decoder — error",
@@ -1059,6 +1071,7 @@ class BrickSDR:
             self.job_thread = None
         self.decoder.stop()
         self.adsb.stop()
+        self.meshcore.stop()
         self.state = "menu"
         self.dongle_ok, self.dongle_txt = dongle_status()
 
@@ -1070,6 +1083,7 @@ class BrickSDR:
         kill_tree(proc)
         self.decoder.stop()
         self.adsb.stop()
+        self.meshcore.stop()
         self.scanner.stop()
         self.stop_stream()
         self.recorder.stop()
@@ -1119,7 +1133,7 @@ class BrickSDR:
         elif self.state == "menu":
             self.state = "waterfall"
             self.start_stream(delay=0.05)
-        elif self.state in ("running", "decoder", "adsb"):
+        elif self.state in ("running", "decoder", "adsb", "meshcore"):
             self.cancel_job()
         else:
             self.state = "menu"
@@ -1217,11 +1231,14 @@ class BrickSDR:
                 self.toggle_recording()
         elif self.state == "menu" and btn == 6:
             self.delete_selected_favorite()   # X deletes the favorite from the list
-        elif self.state == "adsb" and btn in (8, 9):
-            # L1/R1 ADS-B decoder gain (restarts rtl_adsb)
+        elif self.state in ("adsb", "meshcore") and btn in (8, 9):
+            # L1/R1 decoder gain (restarts the decoder pipeline)
             self.gain_idx = max(0, min(len(GAINS) - 1,
                                        self.gain_idx + (1 if btn == 9 else -1)))
-            self.adsb.start(GAINS[self.gain_idx])
+            if self.state == "adsb":
+                self.adsb.start(GAINS[self.gain_idx])
+            else:
+                self.meshcore.start(GAINS[self.gain_idx])
         elif self.state == "waterfall":
             if btn == 6:                      # X: short=step, hold=speed
                 self.x_press()
@@ -1389,6 +1406,8 @@ class BrickSDR:
             ui.draw_decoder(self)
         elif self.state == "adsb":
             ui.draw_adsb(self)
+        elif self.state == "meshcore":
+            ui.draw_meshcore(self)
         elif self.state == "help":
             ui.draw_help(self)
 
@@ -1422,6 +1441,8 @@ class BrickSDR:
                     self.poll_job()
                 if self.state == "adsb":
                     self.adsb.poll_error()
+                if self.state == "meshcore":
+                    self.meshcore.poll_error()
                 self.poll_scanner()
                 if self.state == "waterfall" and not self.tuning \
                         and not self.paused:

@@ -512,6 +512,43 @@ def run_selftest(app):
     pygame.image.save(app.screen, "/tmp/bricksdr-selftest-decoder.png")
     print("selftest: decoder -> /tmp/bricksdr-selftest-decoder.png")
 
+    # MeshCore decoder: packet metadata parsing (advert name,
+    # flood path with 2-byte hashes, encrypted REQ) + frame list
+    # screen.  The DSP itself is verified by feeding synthetic and
+    # recorded IQ to bin/bricksdr_meshcore (CRC-ok frames).
+    import struct as _mc_struct
+    from .meshcore import parse_packet as _mc_parse
+    _adv_payload = (bytes(range(32)) +
+                    _mc_struct.pack("<I", 1766400000) + bytes(64) +
+                    bytes([0x82]) + b"FG-ZAW01-RPT")
+    _adv = _mc_parse(bytes([0x11, 0x80]) + _adv_payload)
+    _req = _mc_parse(bytes.fromhex(
+        "0145860d2021ee8cc528839a"
+        "b9559b54931915a87baed9a88371f68c0cdf60cd"))
+    ok_mc_parse = ("FG-ZAW01-RPT" in _adv["title"] and
+                   _adv["type"] == "ADVERT" and _adv["hops"] == 0 and
+                   _req["type"] == "REQ" and _req["hops"] == 5 and
+                   _req["hash_size"] == 2 and len(_req["path"]) == 5)
+    app.meshcore.started_at = time.time() - 65
+    app.meshcore.count = 2
+    app.meshcore.crc_fail = 1
+    app.meshcore.preambles = 3
+    app.meshcore.error = ""
+    app.meshcore.frames = [
+        dict(_adv, when="19:40:01", crc_ok=True, len=115,
+             snr_db=17.7, level_dbfs=-22.7, cfo_hz=870, hex=""),
+        dict(_req, when="19:40:22", crc_ok=True, len=32,
+             snr_db=18.8, level_dbfs=-31.0, cfo_hz=675, hex=""),
+        dict(_req, when="19:41:03", crc_ok=False, len=32,
+             snr_db=4.2, level_dbfs=-48.0, cfo_hz=910, hex=""),
+    ]
+    app.state = "meshcore"
+    ui.draw_meshcore(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-meshcore.png")
+    print("selftest: meshcore parse=%s frames=%d "
+          "-> /tmp/bricksdr-selftest-meshcore.png"
+          % (ok_mc_parse, len(app.meshcore.frames)))
+
     # squelch + recording + state + S-meter (no dongle needed):
     # short Y cycles mode, hold Y opens squelch adjustment
     # (D-pad/L2/R2 threshold, B/Y exits), menu Squelch + Help,
@@ -918,6 +955,28 @@ def run_selftest(app):
     else:
         print("selftest: ADS-B live: start failed:", app.adsb.error)
 
+    # MeshCore live: 20 s on 869.618 (traffic is sparse; no frame
+    # is OK, what matters: pipeline alive, no error, preambles seen
+    # if the mesh is talking)
+    app.stop_stream()
+    if app.meshcore.start(40.2):
+        t0 = time.time()
+        while time.time() - t0 < 20:
+            app.meshcore.poll_error()
+            app.state = "meshcore"
+            ui.draw_meshcore(app)
+            time.sleep(0.1)
+        print("selftest: MeshCore live 20 s: frames=%d crc_fail=%d "
+              "preambles=%d error=%r"
+              % (app.meshcore.count, app.meshcore.crc_fail,
+                 app.meshcore.preambles, app.meshcore.error))
+        pygame.image.save(app.screen,
+                          "/tmp/bricksdr-selftest-meshcore-live.png")
+        app.meshcore.stop()
+    else:
+        print("selftest: MeshCore live: start failed:",
+              app.meshcore.error)
+
     try:
         r = subprocess.run([os.path.join(BIN_DIR, "rtl_433"), "-V"],
                            capture_output=True, timeout=15, env=tool_env())
@@ -929,7 +988,7 @@ def run_selftest(app):
     app.cleanup()
     left = subprocess.run(
         ["sh", "-c",
-         "ps aux | grep -E 'rtl_(sdr|fm|test|power|433|adsb)|bricksdr_iq|aplay' "
+         "ps aux | grep -E 'rtl_(sdr|fm|test|power|433|adsb)|bricksdr_(iq|meshcore)|aplay' "
          "| grep -v grep | grep -v selftest"],
         capture_output=True, text=True).stdout.strip()
     print("selftest: remaining rtl_*/helper/aplay processes:", left or "none")

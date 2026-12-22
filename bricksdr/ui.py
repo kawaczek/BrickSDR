@@ -827,6 +827,73 @@ def draw_adsb(app):
     flip()
 
 
+def draw_meshcore(app):
+    """MeshCore decoder: LoRa SF8 frame list (metadata; channel
+    and direct payloads are encrypted, adverts show the node)."""
+    draw_header(app, "MeshCore decoder 869.618 MHz")
+    s, f = app.screen, app.fonts
+    dec = app.meshcore
+    stat = ("Listening: %d s    Frames: %d    CRC fail: %d    "
+            "Preambles: %d    Gain: %.1f dB"
+            % (dec.elapsed, dec.count, dec.crc_fail, dec.preambles,
+               dec.gain_db))
+    s.blit(f.md.render(stat, True, ACCENT), (36, 80))
+    s.blit(fit_text([f.sm, f.mono_sm],
+                    "SF8/BW62.5/CR4/8 — adverts show node name; "
+                    "channel/DM encrypted (metadata only)",
+                    app.W - 72, MUTED)[0], (36, 112))
+    if dec.error:
+        draw_error_box(app, "MeshCore decoder unavailable", dec.error,
+                       "[B] menu   [SEL+START] exit")
+        draw_footer(app, "[B] menu  [SEL+START] exit")
+        flip()
+        return
+    if not dec.frames:
+        s.blit(f.lg.render("Listening on 869.618 MHz… waiting for "
+                           "MeshCore frames", True, MUTED), (48, 190))
+        s.blit(f.sm.render(
+            "A quiet mesh can take a while — send a test ping from "
+            "a node or wait for an advert/relay copy.", True, MUTED),
+            (48, 242))
+    y = 148
+    for frame in reversed(dec.frames[-7:]):
+        if y > app.H - 120:
+            break
+        rect = pygame.Rect(36, y, app.W - 72, 66)
+        pygame.draw.rect(s, PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        bar = GREEN if frame["crc_ok"] else RED
+        pygame.draw.rect(s, bar, (36, y, 6, 66))
+        title = "%s   %s   %s" % (frame["when"], frame["title"],
+                                  frame["route"])
+        if frame["title"] != frame["type"]:
+            title = "%s   %s   %s · %s" % (
+                frame["when"], frame["title"], frame["type"],
+                frame["route"])
+        if not frame["crc_ok"]:
+            title += "   CRC FAIL"
+        s.blit(fit_text([f.md], title, app.W - 72 - 48,
+                        TEXT if frame["crc_ok"] else ORANGE)[0],
+               (60, y + 6))
+        parts = ["%d hops" % frame["hops"]]
+        if frame["path"]:
+            parts.append("→".join(frame["path"]))
+        parts.append("%dB" % frame["len"])
+        if frame.get("snr_db") is not None:
+            parts.append("SNR %.1f" % frame["snr_db"])
+        if frame.get("level_dbfs") is not None:
+            parts.append("%.0f dBFS" % frame["level_dbfs"])
+        if frame.get("cfo_hz") is not None:
+            parts.append("CFO %+d" % frame["cfo_hz"])
+        if frame["detail"]:
+            parts.append(frame["detail"].replace("  ", " "))
+        s.blit(fit_text(f.footer, "  ".join(parts),
+                        app.W - 72 - 48, MUTED)[0], (60, y + 38))
+        y += 76
+    draw_footer(app, "[L1/R1] gain  [B] stop, back to menu  [SEL+START] exit")
+    flip()
+
+
 def draw_zoom_overlay(app):
     """Zoom adjustment panel (hold B): window width, level bar,
     physical sample rate and FFT bin width."""
