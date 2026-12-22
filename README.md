@@ -18,6 +18,11 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 - **SDR#-style interface** — large frequency digits in boxes, mode buttons
   SPECTRUM/WFM/NFM/AM, spectrum with grid and fill, channel bandwidth
   rectangle, waterfall in the classic palette.
+- **Grouped tile menu** — A opens six category tiles (Favorites, Bands,
+  MeshCore, Decoders, Tools, Settings) with icons and item counts. The
+  D-pad moves over the 3×2 grid, A opens a group's list, and B returns
+  to the tiles and then to the waterfall, so MeshCore, the many
+  decoders, scans/tools and settings each stay in their own place.
 - **Highlighted digit** — left/right moves the highlight across the display
   digits, up/down changes the highlighted digit's value (step from 1 Hz to
   100 MHz, with carry). Holding the D-pad tunes smoothly.
@@ -34,7 +39,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   in dB above the spectrum noise median (default +5 dB, range −6…+24).
   Bins below the floor draw as background, so the noise carpet disappears
   and stations stand out.
-- **Waterfall speed** — hold X (or the Waterfall speed menu item) and use
+- **Waterfall speed** — hold X (or Settings → Waterfall speed) and use
   D-pad up/down to set the row height: 1/2/4/8 px per spectrum line.
   Taller rows stretch short packets (e.g. MeshCore/LoRa) vertically so
   their shape in time is readable, at the cost of fewer seconds of
@@ -44,23 +49,23 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   AM 3–15 kHz. The FIR channel filter actually uses this width.
 - **Favorite frequencies** (like the Frequency Manager in SDR#) — persistent
   `favorites.json` storage (name, frequency, mode, bandwidth, gain),
-  a ★ FAVORITES section in the menu, START on the waterfall adds the current
-  frequency, X in the menu deletes.
+  the Favorites tile in the menu, START on the waterfall adds the current
+  frequency, X in Favorites deletes.
 - **RDS** — decoder in the C helper (Costas loop on the 57 kHz subcarrier,
   block synchronization, groups 0A/0B and 2A/2B): station name (PS), PI,
   PTY and RadioText under the frequency digits. Needs channel bandwidth
   ≥ 160 kHz.
 - **Squelch** — channel-power gate in the C helper (3 dB hysteresis,
-  ~300 ms hang, click-free ramp): hold Y (or the Squelch menu item) adjusts the
+  ~300 ms hang, click-free ramp): hold Y (or Settings → Squelch) adjusts the
   threshold for the current mode (off for WFM by default, -40 dBFS for NFM/AM so band
   noise stays silent). The SQUELCH box turns green while the gate is open.
-- **Audio recording** — MENU button (or the menu item) records what plays
+- **Audio recording** — MENU button (or Tools → Record audio) records what plays
   to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
-- **Last-settings memory** — frequency, bandwidth, gain, step digit,
+- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
   squelch, zoom, waterfall floor and waterfall speed are saved to
-  `state.json` and restored at startup. The app always starts silent in SPECTRUM mode: the saved sound mode (WFM/NFM/AM) only returns when you press Y, so the radio never plays by itself.
+  `state.json` and restored at startup.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
@@ -94,7 +99,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   sender/destination candidates, length, SNR, level, CFO, CRC,
   packet/payload hex, advert position; flushed and fsynced per
   frame, rotated daily) — the decoder screen shows the log file
-  and frame count, and the **MeshCore frame log** menu item lists
+  and frame count, and **MeshCore → MeshCore frame log** lists
   the last logged frames. Logs are your own network data and
   gitignored.
 - **MeshCore channels** — GRP_TXT frames are tried against a
@@ -107,7 +112,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   (private channels take `--name x --key <hex|base64>`). A
   decrypted frame shows channel, sender and text on the frame
   list, in details and in the frame log; unknown channels stay
-  encrypted metadata. The **MeshCore channels** menu item lists
+  encrypted metadata. **MeshCore → MeshCore channels** lists
   the database.
 - **More decoders** — a frame-list screen per protocol, all with
   daily JSONL logs in `logs/` (gitignored), D-pad selection,
@@ -146,7 +151,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   the app folder, sender/destination/path hashes on the decoder
   screen resolve to node names with type and distance/position
   where known (ambiguous 1-byte hashes are labelled as such, never
-  guessed). The contacts screen (menu, or hold A in the decoder)
+  guessed). The contacts screen (MeshCore tile, or hold A in the decoder)
   lists the nodes with a companion/repeater/room/sensor filter,
   name or recent-first sort, and details for the selected node;
   A there opens the map centered on the selected node. The contact
@@ -174,7 +179,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   loose tiles would waste ~150 MB of exFAT clusters). Tiles and contacts are
   gitignored and never ship in this repo. OpenFreeMap © OpenMapTiles, data ©
   OpenStreetMap contributors (ODbL).
-- **Band presets** in the menu: CB channel 20 AM 27.205 (edge of the R820T
+- **Band presets** under the Bands tile: CB channel 20 AM 27.205 (edge of the R820T
   range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
   and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
   70 cm calling 433.500, 433.92 remotes, PMR446 channel 1 and band center,
@@ -190,8 +195,8 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | Button | Action |
 |---|---|
 | D-pad left/right | select the highlighted frequency digit |
-| D-pad up/down | change the highlighted digit's value (in menu: list navigation) |
-| X (short) | cycle tuning step (in menu: delete favorite) |
+| D-pad | waterfall: digit/tune; tiles: move; group list: up/down |
+| X (short) | cycle tuning step (in Favorites: delete favorite) |
 | X (hold >600 ms) | waterfall speed: D-pad up/down row height 1/2/4/8 px, B/X done |
 | L1 / R1 | gain − / + |
 | L2 / R2 | bandwidth (channel width) − / + |
@@ -199,7 +204,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | Y (hold >600 ms) | squelch adjustment: D-pad up/down or L2/R2 threshold, B/Y done |
 | B (short) | marker on the waterfall / back from screens (never closes the app) |
 | B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
-| A | menu: favorites, band presets, tools, squelch, waterfall speed, help |
+| A | tile menu: Favorites, Bands, MeshCore, Decoders, Tools, Settings |
 | A (MeshCore decoder) | frame details (D-pad up/down selects the frame); hold A = contacts |
 | Y (MeshCore decoder/details) | route map for the selected frame |
 | A (contacts) | map centered on the selected node |
@@ -209,7 +214,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | SELECT | pause waterfall and audio (SELECT again resumes) |
 | SELECT + START | exit the app |
 
-The menu also has **Squelch** and **Waterfall speed** items (same
+The **Settings** tile has **Squelch** and **Waterfall speed** (same
 adjustments) and **Help / button map** with this table on screen.
 
 A keyboard works too (arrows, Enter/Z=A, Esc/X/B=B incl. hold, W=Y incl. hold,
@@ -254,7 +259,8 @@ antennas (CSV results in `results/`); the main app is the GUI.
 bricksdr.py          thin launcher
 bricksdr/            app package (modular, no monolith)
   config.py          constants, paths, colors, tuner range
-  presets.py         band presets + tools menu
+  presets.py         band presets + function entries
+  menu.py            grouped tile-menu model (categories/counts)
   sdr.py             rtl_sdr stream, FFT, waterfall, rtl_power CSV
   demod.py           WFM/NFM/AM audio (C helper / rtl_fm)
   decoder433.py      rtl_433 — clean frames, no technical log

@@ -564,39 +564,173 @@ def draw_toast(app):
     s.blit(t, (rect.x + 18, rect.y + 7))
 
 
-def draw_menu(app, items):
-    draw_header(app, "Menu — Favorites, Presets and Tools")
+def _draw_menu_icon(s, icon, cx, cy, color, scale=1.0):
+    """Small vector icons for the tile menu (no emoji, no assets)."""
+    def pt(x, y):
+        return (int(cx + x * scale), int(cy + y * scale))
+
+    def line(points, width=5):
+        pygame.draw.lines(
+            s, color, False, [pt(x, y) for x, y in points],
+            max(2, int(width * scale)))
+
+    if icon == "star":
+        points = []
+        for i in range(10):
+            angle = -math.pi / 2 + i * math.pi / 5
+            radius = 34 if i % 2 == 0 else 15
+            points.append(pt(math.cos(angle) * radius,
+                             math.sin(angle) * radius))
+        pygame.draw.polygon(s, color, points)
+        pygame.draw.polygon(s, TEXT, points, max(2, int(2 * scale)))
+    elif icon == "bands":
+        # antenna mast with radiating arcs
+        line([(0, 38), (0, -22)], 6)
+        line([(-24, 38), (0, 8), (24, 38)], 5)
+        pygame.draw.circle(s, color, pt(0, -28), max(4, int(7 * scale)))
+        for radius in (20, 34, 48):
+            rect = pygame.Rect(cx - radius * scale,
+                               cy - 28 * scale - radius * scale,
+                               radius * 2 * scale, radius * 2 * scale)
+            pygame.draw.arc(s, color, rect, math.radians(35),
+                            math.radians(145), max(2, int(4 * scale)))
+    elif icon == "mesh":
+        nodes = [(-38, 24), (-14, -30), (28, -18), (40, 28), (2, 8)]
+        links = [(0, 4), (1, 4), (2, 4), (3, 4), (1, 2), (0, 1), (2, 3)]
+        for a, b in links:
+            pygame.draw.line(s, color, pt(*nodes[a]), pt(*nodes[b]),
+                             max(2, int(4 * scale)))
+        for node in nodes:
+            pygame.draw.circle(s, PANEL, pt(*node),
+                               max(5, int(11 * scale)))
+            pygame.draw.circle(s, color, pt(*node),
+                               max(5, int(11 * scale)),
+                               max(2, int(4 * scale)))
+            pygame.draw.circle(s, TEXT, pt(*node),
+                               max(2, int(3 * scale)))
+    elif icon == "decoder":
+        # chip with a waveform through it
+        rect = pygame.Rect(cx - 38 * scale, cy - 34 * scale,
+                           76 * scale, 68 * scale)
+        pygame.draw.rect(s, DIGIT_BG, rect, border_radius=8)
+        pygame.draw.rect(s, color, rect, max(2, int(4 * scale)),
+                         border_radius=8)
+        for x in (-24, 0, 24):
+            line([(x, -48), (x, -34)], 4)
+            line([(x, 34), (x, 48)], 4)
+        for y in (-18, 18):
+            line([(-52, y), (-38, y)], 4)
+            line([(38, y), (52, y)], 4)
+        line([(-28, 0), (-16, 0), (-8, -18), (2, 18),
+              (10, -10), (16, 0), (28, 0)], 5)
+    elif icon == "tools":
+        # sliders: scanner/tools without a cartoon wrench
+        for x, knob_y in ((-34, -16), (0, 18), (34, -28)):
+            line([(x, -42), (x, 42)], 5)
+            pygame.draw.circle(s, PANEL, pt(x, knob_y),
+                               max(6, int(13 * scale)))
+            pygame.draw.circle(s, color, pt(x, knob_y),
+                               max(6, int(13 * scale)),
+                               max(2, int(5 * scale)))
+    elif icon == "settings":
+        # gear: spokes + hub
+        for i in range(8):
+            angle = i * math.pi / 4
+            line([(math.cos(angle) * 25, math.sin(angle) * 25),
+                  (math.cos(angle) * 43, math.sin(angle) * 43)], 9)
+        pygame.draw.circle(s, color, pt(0, 0), max(8, int(29 * scale)))
+        pygame.draw.circle(s, PANEL, pt(0, 0), max(5, int(16 * scale)))
+        pygame.draw.circle(s, TEXT, pt(0, 0), max(3, int(6 * scale)))
+    else:
+        pygame.draw.circle(s, color, pt(0, 0), max(6, int(24 * scale)),
+                           max(2, int(5 * scale)))
+
+
+def draw_menu_tiles(app, tiles):
+    """Main menu: six category tiles in a 3x2 grid."""
+    draw_header(app, "Menu")
     s, f = app.screen, app.fonts
+    margin, gap = 48, 22
+    tile_w = (app.W - margin * 2 - gap * 2) // 3
+    tile_h = 272
+    top = 92
+    for idx, tile in enumerate(tiles):
+        col, row = idx % 3, idx // 3
+        rect = pygame.Rect(margin + col * (tile_w + gap),
+                           top + row * (tile_h + gap),
+                           tile_w, tile_h)
+        sel = idx == app.menu_tile_sel
+        color = tile.get("color", ACCENT)
+        pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect,
+                         border_radius=14)
+        pygame.draw.rect(s, color if sel else BORDER, rect,
+                         4 if sel else 2, border_radius=14)
+        pygame.draw.rect(s, color, (rect.x, rect.y, rect.width, 8),
+                         border_radius=4)
+        _draw_menu_icon(s, tile.get("icon"), rect.centerx,
+                        rect.y + 82, color, 1.0)
+        title = f.lg.render(tile["title"], True, TEXT)
+        s.blit(title, (rect.centerx - title.get_width() // 2,
+                       rect.y + 142))
+        subtitle_lines = _wrap(tile.get("subtitle", ""),
+                               rect.width - 36, f.sm)[:2]
+        y = rect.y + 184
+        for text in subtitle_lines:
+            rendered = f.sm.render(text, True,
+                                   (210, 228, 248) if sel else MUTED)
+            s.blit(rendered,
+                   (rect.centerx - rendered.get_width() // 2, y))
+            y += 27
+        badge = f.label.render(tile.get("count_label", ""), True,
+                               color)
+        badge_rect = pygame.Rect(
+            rect.centerx - badge.get_width() // 2 - 12,
+            rect.bottom - 38, badge.get_width() + 24, 24)
+        pygame.draw.rect(s, DIGIT_BG, badge_rect, border_radius=12)
+        pygame.draw.rect(s, color, badge_rect, 1, border_radius=12)
+        s.blit(badge, (rect.centerx - badge.get_width() // 2,
+                       badge_rect.y + 4))
+    draw_toast(app)
+    draw_footer(app, "D-pad choose  [A] open  [START] add favorite  "
+                     "[B] waterfall  [SEL+START] exit")
+    flip()
+
+
+def draw_menu(app, items, group=None):
+    title = group["title"] if group else "Menu"
+    draw_header(app, "Menu — " + title)
+    s, f = app.screen, app.fonts
+    if group:
+        color = group.get("color", ACCENT)
+        pygame.draw.rect(s, color, (0, 66, app.W, 4))
     per_page = 7
-    start = max(0, min(app.menu_sel - per_page // 2, len(items) - per_page))
+    start = max(0, min(app.menu_sel - per_page // 2,
+                       max(0, len(items) - per_page)))
     y = 84
     for i in range(start, min(start + per_page, len(items))):
         item = items[i]
         rect = pygame.Rect(48, y, app.W - 96, 74)
-        if item["kind"] == "header":
-            # section header as in the SDR# Frequency Manager
-            pygame.draw.rect(s, DIGIT_BG, rect, border_radius=5)
-            pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
-            pygame.draw.rect(s, ACCENT, (48, y, 6, 74))
-            s.blit(f.lg.render(item["title"], True, ACCENT), (72, y + 6))
-            s.blit(f.sm.render(item["desc"], True, MUTED), (72, y + 44))
-            y += 82
-            continue
         sel = i == app.menu_sel
-        pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect,
+                         border_radius=8)
         pygame.draw.rect(s, ACCENT if sel else BORDER, rect,
-                         2 if sel else 1, border_radius=5)
+                         2 if sel else 1, border_radius=8)
         if sel:
             pygame.draw.rect(s, ORANGE, (48, y, 6, 74))
             pygame.draw.polygon(s, TEXT,
-                                [(72, y + 24), (72, y + 50), (94, y + 37)])
+                                [(72, y + 24), (72, y + 50),
+                                 (94, y + 37)])
         title_col = PEAK if item["kind"] == "favorite" and not sel else \
             (TEXT if sel else (201, 209, 217))
-        s.blit(f.lg.render(item["title"], True, title_col), (116, y + 6))
-        s.blit(f.sm.render(item["desc"], True,
-                           (190, 220, 250) if sel else MUTED), (116, y + 44))
+        title_text, _font = fit_text(
+            [f.lg, f.md], item["title"], rect.width - 92, title_col)
+        s.blit(title_text, (116, y + 6))
+        desc_text, _font = fit_text(
+            [f.sm, f.mono_sm], item.get("desc", ""),
+            rect.width - 92,
+            (190, 220, 250) if sel else MUTED)
+        s.blit(desc_text, (116, y + 44))
         y += 82
-    # scrollbar as in SDR#
     if len(items) > per_page:
         track = pygame.Rect(app.W - 36, 84, 8, per_page * 82 - 8)
         pygame.draw.rect(s, PANEL, track, border_radius=4)
@@ -608,9 +742,11 @@ def draw_menu(app, items):
     draw_toast(app)
     sel_item = items[app.menu_sel] if 0 <= app.menu_sel < len(items) else {}
     if sel_item.get("kind") == "favorite":
-        draw_footer(app, "D-pad select  [A] tune  [X] delete favorite  [B] waterfall  [SEL+START] exit")
+        draw_footer(app, "D-pad select  [A] tune  [X] delete favorite  "
+                         "[B] categories  [SEL+START] exit")
     else:
-        draw_footer(app, "D-pad select  [A] run  [START] add current ★  [B] waterfall  [SEL+START] exit")
+        draw_footer(app, "D-pad select  [A] run  [START] add favorite  "
+                         "[B] categories  [SEL+START] exit")
     flip()
 
 
@@ -1645,7 +1781,7 @@ def draw_squelch_overlay(app):
 HELP_ROWS = [
     ("D-pad left/right", "select the highlighted frequency digit"),
     ("D-pad up/down", "change the digit value (menu: navigate)"),
-    ("X (short)", "cycle tuning step (menu: delete favorite)"),
+    ("X (short)", "cycle tuning step (Favorites: delete favorite)"),
     ("X (hold)", "waterfall speed — up/down row height, B/X done"),
     ("L1 / R1", "gain - / +"),
     ("L2 / R2", "channel bandwidth - / + (squelch edit: threshold)"),
@@ -1653,11 +1789,12 @@ HELP_ROWS = [
     ("Y (hold)", "squelch adjustment — up/down or L2/R2, B/Y done"),
     ("B (short)", "marker on the waterfall / back (never exits)"),
     ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
-    ("A", "menu: favorites, presets, tools, squelch, speed, help"),
+    ("A", "tile menu: Favorites/Bands/MeshCore/Decoders/Tools/Settings"),
+    ("Menu D-pad", "tiles: move; group list: up/down; A open, B back"),
     ("A (MeshCore)", "frame details (D-pad selects); hold A = contacts"),
     ("Y (MeshCore)", "route map: sender > relays > dest, distances"),
-    ("Decoders (menu)", "LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR: A details, Y map"),
-    ("Map (menu)", "offline tiles z8-17 + nodes: pan, L1/R1/X zoom, Y filter"),
+    ("Decoders tile", "LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR: A details, Y map"),
+    ("MeshCore tile", "decoder, contacts, offline map z8-17, channels, frame log"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
@@ -1680,6 +1817,6 @@ def draw_help(app):
         d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
                             TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 30
+        y += 28
     draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()

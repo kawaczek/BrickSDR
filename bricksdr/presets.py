@@ -28,7 +28,7 @@ PRESETS = [
     ("70 cm calling NFM", 433_500_000, "NFM", 12_500, None,
      "433.500 MHz — 70 cm band FM calling frequency"),
     ("433.92 remotes", 433_920_000, "off", None, None,
-     "remotes and sensors, decoder in Tools"),
+     "remotes and sensors, decoder in Decoders"),
     ("PMR446 channel 1 NFM", 446_006_250, "NFM", 12_500, None,
      "446.00625 MHz — PMR channel 1"),
     ("PMR446 center NFM", 446_093_750, "NFM", 12_500, None,
@@ -38,10 +38,10 @@ PRESETS = [
     ("MeshCore 869.618", 869_618_000, "off", None, 22,
      "our LoRa network"),
     ("ADS-B 1090 spectrum", 1_090_000_000, "off", None, None,
-     "aircraft 1090 MHz, decoder in Tools"),
+     "aircraft 1090 MHz, decoder in Decoders"),
 ]
 
-# extra tools in the menu (after the presets)
+# extra functions in the grouped menu
 MENU_FUNCS = [
     {"id": "scanner", "title": "Favorites scanner",
      "desc": "hops through Favorites; 1.5 s silence, 6 s signal; "

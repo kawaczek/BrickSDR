@@ -292,11 +292,21 @@ def run_selftest(app):
            and STEPS[app.step_idx] == 10_000 and app.freq == 99_600_000)
     app.marker_mode = False
     app.marker_offset = 0
-    # menu: up/down navigates the list, step unchanged
-    app.state = "menu"
+    # tile menu: D-pad moves over tiles, A opens the group list;
+    # in the group up/down navigates, step unchanged
+    app.open_menu()
+    app.menu_tile_sel = 0
+    app.on_nav(1, 0)                       # right: Bands
+    app.on_nav(0, -1)                      # down: Tools
+    ok_tiles = app.menu_tile_sel == 4
+    app.on_nav(0, 1)                       # up: Bands again
+    app.on_action()                        # A: open Bands group
     app.menu_sel = 0
     app.on_nav(0, -1)
-    ok10 = app.menu_sel == 1 and STEPS[app.step_idx] == 10_000
+    ok10 = ok_tiles and app.menu_group == "bands" \
+        and app.menu_sel == 1 and STEPS[app.step_idx] == 10_000
+    app.on_back()                          # B: group -> tiles
+    ok10 = ok10 and app.state == "menu" and app.menu_group is None
     del app.retune
     print("selftest: SDR# digit: up=%s left=%s carry=%s "
           "right=%s down=%s ceiling100M=%s floor1Hz=%s X=%s marker=%s "
@@ -331,18 +341,18 @@ def run_selftest(app):
     # START adds on release (SELECT+START exits instead)
     ok_start = favs.contains(101_100_000, "WFM") \
         and "Added" in app.fav_msg
-    app.state = "menu"
-    app.menu_sel = 1                       # first favorite (0=header)
-    ui.draw_menu(app, app.menu_items())
+    app.open_menu_group("favorites")
+    app.menu_sel = 0                       # first favorite
+    ui.draw_menu(app, app.menu_items(), app.menu_group_info())
     pygame.image.save(app.screen, "/tmp/bricksdr-selftest-favorites.png")
-    # navigation skips section headers
+    # group navigation wraps inside Favorites only
     items = app.menu_items()
-    app.menu_sel = len(favs.items)         # last favorite
+    app.menu_sel = len(favs.items) - 1     # last favorite
     app.on_nav(0, -1)
     ok_skip = app.menu_items()[app.menu_sel]["kind"] == "fav_add"
     app.on_nav(0, -1)
     ok_skip = ok_skip and \
-        app.menu_items()[app.menu_sel]["kind"] == "preset"
+        app.menu_items()[app.menu_sel]["kind"] == "favorite"
     # selecting a favorite from the menu: freq + mode + bandwidth + gain
     pmr = [i for i, it in enumerate(app.menu_items())
            if it["kind"] == "favorite" and it["freq"] == 446_006_250][0]
@@ -355,8 +365,8 @@ def run_selftest(app):
                 and app.current_bandwidth("NFM") == 12_500
                 and app.gain_idx == 22)
     del app.start_stream
-    # X in the menu deletes the selected favorite and saves the file
-    app.state = "menu"
+    # X in Favorites deletes the selected favorite and saves the file
+    app.open_menu_group("favorites")
     target = [i for i, it in enumerate(app.menu_items())
               if it["kind"] == "favorite" and it["freq"] == 101_100_000][0]
     app.menu_sel = target
@@ -491,11 +501,10 @@ def run_selftest(app):
     app.waterfall.error = ""
     print("selftest: error screen -> /tmp/bricksdr-selftest-error.png")
 
-    app.state = "menu"
-    app.menu_sel = 1
-    ui.draw_menu(app, app.menu_items())
+    app.open_menu()
+    ui.draw_menu_tiles(app, app.menu_tiles())
     pygame.image.save(app.screen, "/tmp/bricksdr-selftest-menu.png")
-    print("selftest: menu -> /tmp/bricksdr-selftest-menu.png")
+    print("selftest: tile menu -> /tmp/bricksdr-selftest-menu.png")
 
     app.decoder.started_at = time.time() - 42
     app.decoder.count = 3
@@ -670,8 +679,9 @@ def run_selftest(app):
     app.on_back()                          # B: close details
     ok_map = ok_map and not app.map_view.detail_open and \
         app.state == "map"
-    app.on_back()                          # B: back to menu
-    ok_map = ok_map and app.state == "menu"
+    app.on_back()                          # B: back to MeshCore group
+    ok_map = ok_map and app.state == "menu" \
+        and app.menu_group == "meshcore"
     print("selftest: map=%s -> /tmp/bricksdr-selftest-map.png"
           % ok_map)
 
@@ -864,13 +874,14 @@ def run_selftest(app):
         and app.state == "waterfall"
     app.y_press()                          # Y exits squelch adjustment
     ok_menu_sql = ok_menu_sql and not app.squelch_edit
-    app.state = "menu"
+    app.open_menu_group("settings")
     app.start_job({"kind": "help"})
     ok_help = "help" in kinds and app.state == "help"
     ui.draw_help(app)
     pygame.image.save(app.screen, "/tmp/bricksdr-selftest-help.png")
     app.on_back()
-    ok_help = ok_help and app.state == "menu"
+    ok_help = ok_help and app.state == "menu" \
+        and app.menu_group == "settings"
     app.state = "waterfall"
     ok_sql = ok_sql and ok_menu_sql and ok_help
     # recording: MENU toggles, PCM sink writes a real WAV
@@ -1214,6 +1225,58 @@ def run_selftest(app):
              ok_wf_speed_down, ok_wf_speed_b_exit,
              ok_wf_speed_x_exit, ok_wf_speed_menu,
              ok_wf_speed_state, ok_wf_speed_shots, push_ms))
+
+    # grouped tile menu: six tiles, every function in exactly one
+    # group, D-pad/A/B navigation, render root + every group list
+    from .menu import grouped_items as _grouped_items
+    _all_items = app.all_menu_items()
+    _groups = _grouped_items(_all_items)
+    _group_ids = ["favorites", "bands", "meshcore", "decoders",
+                  "tools", "settings"]
+    ok_tile_groups = [t["id"] for t in app.menu_tiles()] == _group_ids \
+        and sum(len(_groups[g]) for g in _group_ids) == len(_all_items) \
+        and all(_groups[g] for g in _group_ids)
+    _mesh_ids = [it.get("id") for it in _groups["meshcore"]]
+    _decoder_ids = [it.get("id") for it in _groups["decoders"]]
+    _tool_kinds = [it["kind"] for it in _groups["tools"]]
+    ok_tile_groups = ok_tile_groups and _mesh_ids == [
+        "meshcore_decoder", "meshcore_contacts", "meshcore_map",
+        "meshcore_channels", "meshcore_log"] \
+        and "decoder433" in _decoder_ids and "adsb" in _decoder_ids \
+        and "scanner" in _tool_kinds and "record" in _tool_kinds \
+        and "scan" in _tool_kinds and "test" in _tool_kinds
+    app.open_menu()
+    app.menu_tile_sel = 0
+    _visited = []
+    for _step in range(6):
+        _visited.append(app.menu_tiles()[app.menu_tile_sel]["id"])
+        app.on_nav(1, 0)
+    ok_tile_nav = _visited == _group_ids and app.menu_tile_sel == 0
+    app.on_nav(0, -1)                      # down: Favorites -> Decoders
+    ok_tile_nav = ok_tile_nav and app.menu_tile_sel == 3
+    app.on_action()                        # A: Decoders group
+    ok_tile_nav = ok_tile_nav and app.menu_group == "decoders"
+    app.on_back()                          # B: back to tiles
+    ok_tile_nav = ok_tile_nav and app.menu_group is None \
+        and app.menu_tile_sel == 3
+    ui.draw_menu_tiles(app, app.menu_tiles())
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-menu-tiles.png")
+    ok_tile_shots = True
+    for _gid in _group_ids:
+        app.open_menu_group(_gid)
+        try:
+            ui.draw_menu(app, app.menu_items(), app.menu_group_info())
+            pygame.image.save(
+                app.screen,
+                "/tmp/bricksdr-selftest-menu-%s.png" % _gid)
+        except Exception as e:
+            ok_tile_shots = False
+            print("selftest: menu group %s draw ERROR %r" % (_gid, e))
+    app.open_menu()
+    print("selftest: tile menu groups=%s nav=%s shots=%s counts=%s "
+          "-> /tmp/bricksdr-selftest-menu-tiles.png"
+          % (ok_tile_groups, ok_tile_nav, ok_tile_shots,
+             {g: len(_groups[g]) for g in _group_ids}))
 
     # extra decoders: menu entries, generic screen render for
     # every decoder with a synthetic frame, selection/details/map

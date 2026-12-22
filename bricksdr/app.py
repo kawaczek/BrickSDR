@@ -39,7 +39,10 @@ Controls (Trimui Brick / Knulli):
     (mode off) — the saved sound mode only returns on the
     first Y press, nothing plays without the user's action;
     an S-meter (SNR in the channel) sits on the spectrum
-  in the menu: Favorites section on top, X deletes the selected favorite
+  A opens a tile menu (Favorites, Bands, MeshCore, Decoders,
+    Tools, Settings); D-pad moves over tiles, A opens a group,
+    B returns to the tiles and then to the waterfall.  In the
+    Favorites group X deletes the selected favorite
   RDS: in WFM the station name (PS) and RadioText below the frequency
   Favorites scanner (menu): silence 1.5 s / signal 6 s per entry,
     D-pad left/right manually previous/next, B stop on current,
@@ -100,6 +103,7 @@ from .decoder433 import Decoder433
 from .channels import ChannelBook
 from .framelog import recent_log_lines
 from .mapview import MapView
+from .menu import GROUP_BY_ID, GROUP_INDEX, grouped_items, menu_tiles
 from .meshcore import MeshcoreDecoder
 from .lorawan import LorawanDecoder, MeshtasticDecoder
 from .aprs import AprsDecoder
@@ -287,8 +291,11 @@ class BrickSDR:
         self.fav_msg = ""
         self.fav_msg_until = 0.0
 
-        # menu / jobs
-        self.menu_sel = 1        # 0 = Favorites section header
+        # menu / jobs: root is a 3x2 tile grid, then one group list
+        self.menu_group = None   # None = tiles, otherwise a group id
+        self.menu_tile_sel = 0
+        self.menu_sel = 0
+        self.menu_sel_by_group = {}
         self.proc = None
         self.job = None
         self.job_out = []
@@ -772,25 +779,22 @@ class BrickSDR:
         window = sorted(wf.spec_line[center - half:center + half + 1])
         return window[int(len(window) * 0.75)] - wf.noise_db
 
-    # ---------- Favorites / sectioned menu ----------
-    def menu_items(self):
-        """Menu like the Frequency Manager in SDR#: Favorites on top,
-        then band presets and functions. Section headers (kind=header)
-        are skipped during navigation."""
+    # ---------- grouped tile menu ----------
+    def all_menu_items(self):
+        """Every actionable menu function, without section headers.
+
+        menu.py maps each item to exactly one tile group, so the
+        grouped menu cannot silently lose a decoder or tool.
+        """
         mode = MODES[self.mode_idx]
-        items = [{"title": "★ FAVORITES", "kind": "header",
-                  "desc": "Frequency Manager — saved in favorites.json"}]
+        items = []
         items.extend(self.favorites.menu_items())
         items.append({
             "title": "+ Add current to Favorites", "kind": "fav_add",
             "desc": "%s · %s — or START on the waterfall"
                     % (fmt_mhz(self.freq),
                        "off" if mode == "off" else mode)})
-        items.append({"title": "BAND PRESETS", "kind": "header",
-                      "desc": "band shortcuts, tuning works everywhere"})
         items.extend(preset_items())
-        items.append({"title": "FUNCTIONS", "kind": "header",
-                      "desc": "decoder, spectrum scans, dongle test"})
         if self.recorder.active:
             items.append({
                 "title": "Stop recording (%.0f s)"
@@ -824,21 +828,57 @@ class BrickSDR:
         items.extend(func_items())
         return items
 
+    def menu_tiles(self):
+        return menu_tiles(self.all_menu_items())
+
+    def menu_items(self, group_id=None):
+        """Items in one group; group_id=None means the open group,
+        or every item while the tile grid itself is open (useful
+        for audits/tests and for START/X handling at the root)."""
+        if group_id is None:
+            group_id = self.menu_group
+        items = self.all_menu_items()
+        if group_id is None:
+            return items
+        return grouped_items(items).get(group_id, [])
+
+    def menu_group_info(self):
+        return GROUP_BY_ID.get(self.menu_group)
+
+    def open_menu(self):
+        """A on the waterfall: always the category tiles first."""
+        self.menu_group = None
+        self.menu_tile_sel = max(
+            0, min(len(GROUP_INDEX) - 1, self.menu_tile_sel))
+        self.state = "menu"
+
+    def open_menu_group(self, group_id):
+        if group_id not in GROUP_BY_ID:
+            return
+        self.menu_group = group_id
+        self.menu_tile_sel = GROUP_INDEX[group_id]
+        self.menu_sel = self.menu_sel_by_group.get(group_id, 0)
+        self._clamp_menu_sel()
+        self.state = "menu"
+
+    def close_menu_group(self):
+        if self.menu_group is not None:
+            self.menu_sel_by_group[self.menu_group] = self.menu_sel
+            self.menu_tile_sel = GROUP_INDEX[self.menu_group]
+        self.menu_group = None
+        self.state = "menu"
+
     def _selectable(self, items, idx):
         return 0 <= idx < len(items) and items[idx]["kind"] != "header"
 
     def _clamp_menu_sel(self):
         items = self.menu_items()
-        if self._selectable(items, self.menu_sel):
+        if not items:
+            self.menu_sel = 0
             return
-        for idx in range(min(self.menu_sel, len(items) - 1), -1, -1):
-            if self._selectable(items, idx):
-                self.menu_sel = idx
-                return
-        for idx in range(len(items)):
-            if self._selectable(items, idx):
-                self.menu_sel = idx
-                return
+        self.menu_sel = max(0, min(len(items) - 1, self.menu_sel))
+        if self.menu_group is not None:
+            self.menu_sel_by_group[self.menu_group] = self.menu_sel
 
     def toast(self, msg):
         self.fav_msg = msg
@@ -880,6 +920,9 @@ class BrickSDR:
 
     def open_contacts(self, return_to):
         self.contacts.reload()
+        if return_to == "menu" and self.menu_group is None:
+            self.menu_group = "meshcore"
+            self.menu_tile_sel = GROUP_INDEX["meshcore"]
         self.contacts_return = return_to
         items = self.contacts_visible()
         self.contacts_sel = max(
@@ -927,6 +970,9 @@ class BrickSDR:
         self.state = "meshcore_detail"
 
     def open_map(self, return_to, center=None):
+        if return_to == "menu" and self.menu_group is None:
+            self.menu_group = "meshcore"
+            self.menu_tile_sel = GROUP_INDEX["meshcore"]
         self.map_view.open(return_to, center)
         self.state = "map"
 
@@ -1200,13 +1246,14 @@ class BrickSDR:
     def start_job(self, item):
         if item["kind"] == "fav_add":
             status, entry = self.add_current_favorite()
-            if entry is not None:
-                # select the freshly added/updated favorite in the menu
+            if entry is not None and self.menu_group == "favorites":
+                # select the freshly added/updated favorite in the group
                 for idx, it in enumerate(self.menu_items()):
                     if it["kind"] == "favorite" \
                             and it["freq"] == entry["freq"] \
                             and it["mode"] == entry["mode"]:
                         self.menu_sel = idx
+                        self.menu_sel_by_group["favorites"] = idx
                         break
             return
         if item["kind"] == "record":
@@ -1429,11 +1476,17 @@ class BrickSDR:
             self.marker_mode = False    # A cancels the marker and opens the menu
             self.marker_offset = 0
             self.stop_stream()
-            self._clamp_menu_sel()
-            self.state = "menu"
+            self.open_menu()
+        elif self.state == "menu" and self.menu_group is None:
+            tiles = self.menu_tiles()
+            self.menu_tile_sel = max(
+                0, min(len(tiles) - 1, self.menu_tile_sel))
+            self.open_menu_group(tiles[self.menu_tile_sel]["id"])
         elif self.state == "menu":
             self._clamp_menu_sel()
-            self.start_job(self.menu_items()[self.menu_sel])
+            items = self.menu_items()
+            if items:
+                self.start_job(items[self.menu_sel])
         elif self.state == "meshcore":
             self.open_frame_detail()
         elif self.state == "extdecoder":
@@ -1510,6 +1563,8 @@ class BrickSDR:
                            % item["title"].lstrip("★ ").strip())
         elif self.state == "waterfall":
             self.toggle_marker()
+        elif self.state == "menu" and self.menu_group is not None:
+            self.close_menu_group()
         elif self.state == "menu":
             self.state = "waterfall"
             self.start_stream(delay=0.05)
@@ -1600,16 +1655,25 @@ class BrickSDR:
             self.map_view.pan(dx, dy, self.W, self.H - 66 - 46)
         elif self.state == "contacts":
             self.contacts_nav(dx, dy)
+        elif self.state == "menu" and self.menu_group is None:
+            # 3x2 tile grid: left/right walks the tiles, up/down
+            # switches row in the same column (wrapping is handy
+            # with only two rows and a held D-pad).
+            tiles = self.menu_tiles()
+            if dx:
+                self.menu_tile_sel = \
+                    (self.menu_tile_sel + dx) % len(tiles)
+            elif dy:
+                col = self.menu_tile_sel % 3
+                row = self.menu_tile_sel // 3
+                row = (row - dy) % 2
+                self.menu_tile_sel = min(len(tiles) - 1, row * 3 + col)
         elif self.state == "menu" and dy:
-            # menu takes priority: up/down navigates the list, not the
-            # digit; section headers are skipped
+            # group list: up/down navigates, wrapping at the ends
             items = self.menu_items()
-            idx = self.menu_sel
-            for _ in range(len(items)):
-                idx = (idx - dy) % len(items)
-                if items[idx]["kind"] != "header":
-                    break
-            self.menu_sel = idx
+            if items:
+                self.menu_sel = (self.menu_sel - dy) % len(items)
+                self.menu_sel_by_group[self.menu_group] = self.menu_sel
 
     def on_button(self, btn):
         # 4=B 5=A 6=X 7=Y 8=L1 9=R1 10=L2 11=R2 12=Menu 13=Start 14=Select
@@ -1625,8 +1689,9 @@ class BrickSDR:
             # MENU: record audio toggle
             if self.state in ("waterfall", "menu"):
                 self.toggle_recording()
-        elif self.state == "menu" and btn == 6:
-            self.delete_selected_favorite()   # X deletes the favorite from the list
+        elif self.state == "menu" and self.menu_group == "favorites" \
+                and btn == 6:
+            self.delete_selected_favorite()   # X deletes the favorite
         elif self.state == "contacts" and btn == 6:
             self.contacts_recent = not self.contacts_recent
             self.contacts_sel = 0
@@ -1810,7 +1875,8 @@ class BrickSDR:
             self.recorder.active, int(self.recorder.elapsed),
             self.fav_msg, time.time() < self.fav_msg_until,
             self.squelch_edit, self.zoom_edit, self.wf_speed_edit,
-            self.menu_sel, self.contacts_sel, self.contacts_filter,
+            self.menu_group, self.menu_tile_sel, self.menu_sel,
+            self.contacts_sel, self.contacts_filter,
             self.contacts_recent, len(self.contacts),
             id(self.meshcore_selected()),
             self.meshcore_detail_scroll,
@@ -1826,8 +1892,11 @@ class BrickSDR:
     def draw(self):
         if self.state == "waterfall":
             ui.draw_waterfall(self)
+        elif self.state == "menu" and self.menu_group is None:
+            ui.draw_menu_tiles(self, self.menu_tiles())
         elif self.state == "menu":
-            ui.draw_menu(self, self.menu_items())
+            ui.draw_menu(self, self.menu_items(),
+                         self.menu_group_info())
         elif self.state == "running":
             ui.draw_running(self)
         elif self.state == "text":
