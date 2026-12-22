@@ -675,6 +675,141 @@ def run_selftest(app):
     print("selftest: map=%s -> /tmp/bricksdr-selftest-map.png"
           % ok_map)
 
+    # frame route + frame log: REQ via two relays resolves to a
+    # sender > relay > relay > dest > home polyline with
+    # distances; every frame appends to the daily JSONL log
+    # (flush per frame) and advert positions come back as a trail
+    import shutil as _shutil
+    from .framelog import FrameLogger as _FrameLogger
+    from .framelog import recent_log_lines as _recent_log
+    from .route import build_route as _build_route
+    with open("/tmp/bricksdr-selftest-route-contacts.json", "w") as _f:
+        _mc_json.dump({
+            "origin": {"name": "FG-ZAW01-RPT", "lat": 52.7234,
+                       "lon": 15.2451},
+            "contacts": [
+                {"name": "sender-node", "type": 1,
+                 "key": "dd" + "00" * 31, "lat": 52.76,
+                 "lon": 15.20, "last_advert": 1766400000},
+                {"name": "relay-a", "type": 2,
+                 "key": "aaaa" + "00" * 30, "lat": 52.745,
+                 "lon": 15.22, "last_advert": 1766400000},
+                {"name": "relay-b", "type": 2,
+                 "key": "bbbb" + "00" * 30, "lat": 52.73,
+                 "lon": 15.24, "last_advert": 1766400000},
+                {"name": "dest-node", "type": 1,
+                 "key": "cc" + "00" * 31, "lat": 52.72,
+                 "lon": 15.25, "last_advert": 1766400000},
+            ]}, _f)
+    _rbook = _ContactBook("/tmp/bricksdr-selftest-route-contacts.json")
+    _pkt = bytes([0x01, 0x42]) + bytes.fromhex("aaaabbbb") + \
+        bytes([0xCC, 0xDD]) + bytes(20)
+    _rframe = _mc_parse(_pkt, _rbook)
+    _rframe.update(when="20:10:00", crc_ok=True, len=len(_pkt),
+                   snr_db=12.0, level_dbfs=-30.0, cfo_hz=500,
+                   hex=_pkt.hex())
+    _route = _build_route(_rframe, _rbook,
+                          log_dir="/tmp/bricksdr-selftest-logs")
+    ok_route = ([p["role"] for p in _route["points"]] ==
+                ["sender", "relay", "relay", "dest", "receiver"]
+                and len(_route["segments"]) == 4
+                and _route["total_km"] > 5
+                and not _route["missing"])
+    _shutil.rmtree("/tmp/bricksdr-selftest-logs",
+                   ignore_errors=True)
+    _logger = _FrameLogger("/tmp/bricksdr-selftest-logs")
+    _logger.start()
+    _adv_frame = dict(_rframe, type="ADVERT",
+                      advert={"pubkey": "dd" + "00" * 31,
+                              "name": "sender-node",
+                              "node_type": "companion",
+                              "lat": 52.75, "lon": 15.21},
+                      sender_key="dd" + "00" * 31)
+    ok_log = (_logger.log(_rframe, _rbook)
+              and _logger.log(_adv_frame, _rbook)
+              and _logger.count == 2)
+    _logger.close()
+    with open(_logger.path, encoding="utf-8") as _f:
+        _recs = [_mc_json.loads(ln) for ln in _f if ln.strip()]
+    ok_log = ok_log and len(_recs) == 2 and \
+        _recs[0]["path_labels"] == ["relay-a", "relay-b"] and \
+        _recs[0]["sender"]["candidates"][0]["name"] == \
+        "sender-node" and _recs[0]["payload_hex"] and \
+        _recs[1]["advert"]["lat"] == 52.75 and \
+        len(_recent_log("/tmp/bricksdr-selftest-logs")) >= 4
+    _route2 = _build_route(_rframe, _rbook,
+                           log_dir="/tmp/bricksdr-selftest-logs")
+    ok_route = ok_route and len(_route2["trail"]) == 1
+    # route screen + street zoom clamp (8-17)
+    app.contacts = _rbook
+    app.meshcore.contacts = _rbook
+    app.meshcore.frames = [_rframe]
+    app.meshcore_sel_ref = None
+    app.state = "meshcore"
+    app.on_button(7)                       # Y: route map
+    ok_route = ok_route and app.state == "map" and \
+        app.map_view.route is not None and \
+        8 <= app.map_view.zoom <= 17
+    ui.draw_map(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-route.png")
+    for _ in range(12):
+        app.on_button(9)                   # R1: zoom in to max
+    ok_route = ok_route and app.map_view.zoom == 17
+    ui.draw_map(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-map-z17.png")
+    app.on_back()                          # B: back to decoder
+    ok_route = ok_route and app.state == "meshcore"
+    print("selftest: route=%s log=%s -> "
+          "/tmp/bricksdr-selftest-route.png" % (ok_route, ok_log))
+
+    # channel decryption: synthetic GRP_TXT on #gorzow (local
+    # channel file) and Public decrypt to sender + text; an
+    # unknown channel stays encrypted metadata only
+    from .channels import (ChannelBook as _ChannelBook,
+                           encrypt_channel_payload as _enc_chan,
+                           hashtag_key as _hashtag_key,
+                           PUBLIC_KEY as _PUBLIC_KEY)
+    with open("/tmp/bricksdr-selftest-channels.json", "w") as _f:
+        _mc_json.dump({"channels": [
+            {"name": "#gorzow", "kind": "hashtag"},
+            {"name": "#test", "kind": "hashtag"}]}, _f)
+    _cbook = _ChannelBook("/tmp/bricksdr-selftest-channels.json")
+    def _grp(key, text):
+        payload = _enc_chan(key, _mc_struct.pack(
+            "<IB", 1797960000, 0) + text.encode())
+        pkt = bytes([0x15, 0x00]) + payload   # FLOOD GRP_TXT, 0 hops
+        fr = _mc_parse(pkt, _rbook, _cbook)
+        fr.update(when="20:15:00", crc_ok=True, len=len(pkt),
+                  snr_db=11.0, level_dbfs=-40.0, cfo_hz=300,
+                  hex=pkt.hex())
+        return fr
+    _g = _grp(_hashtag_key("#gorzow"), "kawak: !ping z BrickSDR")
+    _pub = _grp(_PUBLIC_KEY, "ktos: czesc Public")
+    _unk = _grp(_hashtag_key("#secretxyz"), "x: ukryte")
+    ok_chan = (len(_cbook) > 180
+               and _g["channel_name"] == "#gorzow"
+               and _g["channel_sender"] == "kawak"
+               and _g["channel_text"] == "!ping z BrickSDR"
+               and _pub["channel_name"] == "Public"
+               and _unk["channel_name"] == "")
+    app.channels = _cbook
+    app.meshcore.channels = _cbook
+    app.meshcore.frames = [_g]
+    app.meshcore_sel_ref = None
+    app.state = "meshcore"
+    ui.draw_meshcore(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-channel.png")
+    app.open_frame_detail()
+    ui.draw_frame_detail(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-channel-detail.png")
+    print("selftest: channels=%s (%d known) -> "
+          "/tmp/bricksdr-selftest-channel.png"
+          % (ok_chan, len(_cbook)))
+
     # squelch + recording + state + S-meter (no dongle needed):
     # short Y cycles mode, hold Y opens squelch adjustment
     # (D-pad/L2/R2 threshold, B/Y exits), menu Squelch + Help,

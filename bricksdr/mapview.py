@@ -7,10 +7,11 @@ tools/download_map_tiles.py and gitignored — the map screen
 never touches the network.  A single zip matters on the Brick:
 the exFAT card has 128 KiB clusters, so ~1100 loose tile files
 would allocate ~150 MB for 7 MB of PNGs.  Coverage is zoom 8-10 for
-western Poland, 11 around contacts, 12 around Gorzow and on
-contact tiles; where a tile is missing the parent tile is
-scaled up, so panning outside the detailed area still shows a
-softer map instead of holes.  Without any tiles the screen
+western Poland, 11-15 around contacts, 13-17 over Gorzow down
+to street level (z15-17 rendered from z14 vector data, see
+tools/download_map_tiles.py); where a tile is missing the
+parent tile is scaled up, so panning outside the detailed area
+still shows a softer map instead of holes.  Without any tiles the screen
 still draws the points on a plain background with a hint.
 
 Points come from the local contact book (meshcore-contacts.json,
@@ -32,7 +33,7 @@ from .config import APP_DIR
 MAP_DIR = os.environ.get("BRICKSDR_MAP_TILES",
                          os.path.join(APP_DIR, "maps"))
 TILE = 256
-ZOOM_MIN, ZOOM_MAX = 8, 12
+ZOOM_MIN, ZOOM_MAX = 8, 17
 # filter tabs: (contact type or None for all, label); repeaters
 # first — that is the default view
 MAP_FILTERS = [(2, "Repeater"), (None, "All"), (1, "Companion"),
@@ -171,17 +172,70 @@ class MapView:
         self.selected = None                    # contact dict
         self.detail_open = False
         self.return_to = "menu"
+        self.route = None       # route dict (route.py) or None
 
     def open(self, return_to, center=None):
         self.contacts.reload()
         self.return_to = return_to
+        self.route = None
         if center is not None:
             self.lat, self.lon = center
+            if self.zoom < 13:
+                self.zoom = 14      # a node deserves street zoom
         elif self.contacts.origin:
             self.lat = self.contacts.origin["lat"]
             self.lon = self.contacts.origin["lon"]
         self.detail_open = False
         self.selected = self.nearest()
+
+    def open_route(self, route, return_to, view_w=1024,
+                   view_h=656):
+        """Route mode: fit the route points (and advert trail)
+        into the view at the highest zoom that holds them."""
+        self.contacts.reload()
+        self.return_to = return_to
+        self.route = route
+        self.detail_open = False
+        pts = [(p["lat"], p["lon"]) for p in route["points"]]
+        pts += [(t["lat"], t["lon"]) for t in route.get("trail")
+                or []]
+        if not pts:
+            self.selected = None
+            return
+        if len(pts) == 1:
+            self.lat, self.lon = pts[0]
+            self.zoom = 15
+        else:
+            for zoom in range(ZOOM_MAX, ZOOM_MIN - 1, -1):
+                xs, ys = zip(*(latlon_to_world(lat, lon, zoom)
+                               for lat, lon in pts))
+                if (max(xs) - min(xs) <= view_w - 300
+                        and max(ys) - min(ys) <= view_h - 280):
+                    break
+            self.zoom = zoom
+            cx = (min(xs) + max(xs)) / 2
+            cy = (min(ys) + max(ys)) / 2
+            # keep points clear of the status box / attribution
+            top = min(ys) - cy + view_h / 2
+            bottom = max(ys) - cy + view_h / 2
+            if top < 110:
+                cy -= 110 - top
+            elif bottom > view_h - 80:
+                cy += bottom - (view_h - 80)
+            self.lat, self.lon = world_to_latlon(cx, cy, zoom)
+        self.selected = self.nearest_route_point()
+
+    def nearest_route_point(self):
+        if not self.route or not self.route["points"]:
+            return None
+        cx, cy = latlon_to_world(self.lat, self.lon, self.zoom)
+        best, best_d = None, None
+        for p in self.route["points"]:
+            x, y = latlon_to_world(p["lat"], p["lon"], self.zoom)
+            d = (x - cx) ** 2 + (y - cy) ** 2
+            if best_d is None or d < best_d:
+                best, best_d = p, d
+        return best
 
     def filter_type(self):
         return MAP_FILTERS[self.filter_idx][0]
@@ -209,14 +263,18 @@ class MapView:
         self.lat = max(-85.0, min(85.0, self.lat))
         self.lon = max(-180.0, min(180.0, self.lon))
         if not self.detail_open:
-            self.selected = self.nearest()
+            self.selected = (self.nearest_route_point()
+                             if self.route else self.nearest())
 
     def set_zoom(self, delta):
         self.zoom = max(ZOOM_MIN, min(ZOOM_MAX, self.zoom + delta))
         if not self.detail_open:
-            self.selected = self.nearest()
+            self.selected = (self.nearest_route_point()
+                             if self.route else self.nearest())
 
     def cycle_filter(self):
+        if self.route:
+            return              # route mode: filter does not apply
         self.filter_idx = (self.filter_idx + 1) % len(MAP_FILTERS)
         self.selected = self.nearest()
         self.detail_open = False

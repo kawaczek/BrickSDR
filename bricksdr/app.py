@@ -44,8 +44,13 @@ Controls (Trimui Brick / Knulli):
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
   MeshCore decoder (menu): LoRa SF8 frames 869.618 MHz, L1/R1 gain,
     D-pad up/down select frame, A frame details (candidates, path,
-    metrics, airtime, hex; D-pad scrolls, B back), hold A contacts
-    (names from local meshcore-contacts.json), B menu
+    metrics, airtime, hex; D-pad scrolls, B back), Y route map
+    (sender > relays > dest with distances, advert GPS + contact
+    positions, advert trail from the log), hold A contacts
+    (names from local meshcore-contacts.json), B menu.  Every
+    decoded frame is appended to logs/meshcore-YYYY-MM-DD.jsonl
+    (flush+fsync per frame); menu item MeshCore frame log shows
+    the last logged frames
   MeshCore contacts (menu / hold A in decoder): D-pad up/down
     select, left/right filter companion/repeater/room/sensor,
     X sort name/recent, L1/R1 page, A map at the selected node,
@@ -89,8 +94,11 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
 from .adsb import AdsbDecoder
 from .contacts import CONTACT_FILTERS, ContactBook
 from .decoder433 import Decoder433
+from .channels import ChannelBook
+from .framelog import recent_log_lines
 from .mapview import MapView
 from .meshcore import MeshcoreDecoder
+from .route import build_route
 from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
 from .presets import func_items, preset_items
@@ -176,7 +184,9 @@ class BrickSDR:
         self.contacts_sel = 0
         self.contacts_recent = False  # sort: name A-Z / recent first
         self.contacts_return = "menu"
-        self.meshcore = MeshcoreDecoder(self.contacts)
+        self.channels = ChannelBook()
+        self.meshcore = MeshcoreDecoder(self.contacts,
+                                        self.channels)
         self.meshcore_sel_ref = None   # selected frame (dict) or None=newest
         self.meshcore_detail_frame = None
         self.meshcore_detail_scroll = 0
@@ -815,6 +825,20 @@ class BrickSDR:
         self.map_view.open(return_to, center)
         self.state = "map"
 
+    def open_route(self, return_to):
+        """Y in the decoder/details: route of the selected frame
+        on the offline map (sender > relays > dest > home)."""
+        frame = self.meshcore_detail_frame \
+            if return_to == "meshcore_detail" \
+            else self.meshcore_selected()
+        if frame is None:
+            self.toast("No frame yet — route needs a decoded frame")
+            return
+        route = build_route(frame, self.contacts)
+        self.map_view.open_route(route, return_to,
+                                 self.W, self.H - 66 - 46)
+        self.state = "map"
+
     # ---------- stream: waterfall + audio from a single IQ ----------
     def start_stream(self, delay=0.4):
         """Request a stream (re)start after debounce; does not block the UI.
@@ -1037,6 +1061,23 @@ class BrickSDR:
         if item["kind"] == "map":
             self.open_map("menu")
             return
+        if item["kind"] == "meshcore_log":
+            self.show_text("MeshCore frame log",
+                           recent_log_lines(limit=40))
+            return
+        if item["kind"] == "meshcore_channels":
+            self.channels.reload()
+            lines = ["%d known channels (GRP_TXT decrypts when "
+                     "the hash+MAC match):" % len(self.channels),
+                     ""]
+            for c in self.channels.channels:
+                lines.append("%s  hash %02x  %s%s" % (
+                    c["name"], c["hash"], c["kind"],
+                    "  (local)" if c["local"] else ""))
+            lines += ["", "Add yours: tools/add_meshcore_channel.py "
+                      "'#name'"]
+            self.show_text("MeshCore channels", lines)
+            return
         if item["kind"] in ("preset", "favorite"):
             self.scanner.stop()
             self.apply_tuning_item(item)
@@ -1218,9 +1259,12 @@ class BrickSDR:
             self.open_map("contacts", center)
         elif self.state == "map":
             mv = self.map_view
-            mv.selected = mv.nearest()
-            mv.detail_open = not mv.detail_open \
-                and mv.selected is not None
+            if mv.route:
+                mv.selected = mv.nearest_route_point()
+            else:
+                mv.selected = mv.nearest()
+                mv.detail_open = not mv.detail_open \
+                    and mv.selected is not None
 
     def a_press(self, now=None):
         """A down.  In the MeshCore decoder A is timed: short =
@@ -1398,6 +1442,9 @@ class BrickSDR:
             self.map_view.set_zoom(1)          # X: zoom in
         elif self.state == "map" and btn == 7:
             self.map_view.cycle_filter()       # Y: node type filter
+        elif self.state in ("meshcore", "meshcore_detail") \
+                and btn == 7:
+            self.open_route(self.state)        # Y: route map
         elif self.state in ("adsb", "meshcore") and btn in (8, 9):
             # L1/R1 decoder gain (restarts the decoder pipeline)
             self.gain_idx = max(0, min(len(GAINS) - 1,

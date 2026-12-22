@@ -23,6 +23,7 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
 from .contacts import CONTACT_FILTERS, CONTACT_TYPES
 from .mapview import (HOME_COLOR, MAP_FILTERS, TILE, TYPE_COLORS,
                       latlon_to_world, meters_per_pixel)
+from .route import fmt_km
 
 
 class _CachedFont:
@@ -845,9 +846,11 @@ def draw_meshcore(app):
                dec.gain_db, n_contacts))
     s.blit(fit_text([f.md, f.sm], stat, app.W - 72, ACCENT)[0],
            (36, 80))
+    log_stat = dec.logger.status() if getattr(dec, "logger", None) \
+        else "LOG off"
     s.blit(fit_text([f.sm, f.mono_sm],
-                    "SF8/BW62.5/CR4/8 — names from contacts; "
-                    "channel/DM encrypted (metadata only)",
+                    SF8/BW62.5/CR4/8 — known channels decrypt   "
+                    + log_stat,
                     app.W - 72, MUTED)[0], (36, 112))
     if dec.error:
         draw_error_box(app, "MeshCore decoder unavailable", dec.error,
@@ -914,8 +917,8 @@ def draw_meshcore(app):
         s.blit(fit_text(f.footer, "  ".join(parts),
                         app.W - 72 - 48, MUTED)[0], (60, y + 58))
         y += 94
-    draw_footer(app, "[D-pad] select  [A] details  [hold A] contacts  "
-                     "[L1/R1] gain  [B] menu")
+    draw_footer(app, "[D-pad] select  [A] details  [Y] route  "
+                     "[hold A] contacts  [L1/R1] gain  [B] menu")
     flip()
 
 
@@ -975,8 +978,19 @@ def draw_frame_detail(app):
                         frame.get("dest_label") or "?"))
         lines.extend(_candidate_lines(app, frame["dest_hash"]))
     if frame.get("channel_hash"):
-        lines.append("Channel hash %s (encrypted channel message)"
-                     % frame["channel_hash"])
+        if frame.get("channel_name"):
+            lines.append("Channel %s (hash %s, decrypted)"
+                         % (frame["channel_name"],
+                            frame["channel_hash"]))
+            lines.append("    %s: %s"
+                         % (frame.get("channel_sender") or "?",
+                            frame.get("channel_text") or ""))
+            if frame.get("channel_ts"):
+                lines.append("    sender timestamp %s" % datetime.fromtimestamp(
+                    frame["channel_ts"]).strftime("%Y-%m-%d %H:%M:%S"))
+        else:
+            lines.append("Channel hash %s (unknown channel, "
+                         "encrypted)" % frame["channel_hash"])
     advert = frame.get("advert")
     if advert:
         lines.append("Advert: %s  (%s)"
@@ -1043,15 +1057,91 @@ def draw_frame_detail(app):
             max(1, len(wrapped) - rows)
         pygame.draw.rect(s, ACCENT,
                          (area.right - 8, bar_y, 4, bar_h))
-    draw_footer(app, "[D-pad up/down] scroll  [B] back to frames  "
-                     "[SEL+START] exit")
+    draw_footer(app, "[D-pad up/down] scroll  [Y] route map  "
+                     "[B] back to frames  [SEL+START] exit")
     flip()
+
+
+def _map_label(s, f, text, x, y, area, color, dy=0):
+    """Name label with a dark backing, kept inside the map area."""
+    t = f.value_sm.render(text, True, color)
+    lx = max(area.x + 6, min(x + 14, area.right - t.get_width() - 6))
+    ly = max(area.y + 52, min(y - 26 + dy, area.bottom - 40))
+    bg = pygame.Rect(lx - 5, ly - 3, t.get_width() + 10,
+                     t.get_height() + 6)
+    shade = pygame.Surface(bg.size, pygame.SRCALPHA)
+    shade.fill((10, 16, 28, 220))
+    s.blit(shade, bg.topleft)
+    s.blit(t, (lx, ly))
+
+
+def _draw_route(app, area):
+    """Route overlay: advert trail, route polyline with numbered
+    points, segment distances, missing-node notes."""
+    s, f = app.screen, app.fonts
+    mv = app.map_view
+    route = mv.route
+
+    def xy(lat, lon):
+        x, y = mv.project(lat, lon, area.width, area.height)
+        return int(area.x + x), int(area.y + y)
+
+    # advert position trail (history from the frame log)
+    trail = route.get("trail") or []
+    if len(trail) > 1:
+        pts = [xy(t["lat"], t["lon"]) for t in trail]
+        if route["points"]:
+            pts.append(xy(route["points"][0]["lat"],
+                          route["points"][0]["lon"]))
+        pygame.draw.lines(s, (150, 90, 200), False, pts, 3)
+        for x, y in pts[:-1]:
+            pygame.draw.circle(s, (200, 150, 255), (x, y), 5)
+            pygame.draw.circle(s, (10, 12, 16), (x, y), 5, 1)
+    # route polyline: dark casing, then orange
+    pts = [xy(p["lat"], p["lon"]) for p in route["points"]]
+    if len(pts) > 1:
+        pygame.draw.lines(s, (10, 12, 16), False, pts, 9)
+        pygame.draw.lines(s, ORANGE, False, pts, 5)
+    # segment distances at midpoints
+    for (a, b), km in zip(zip(pts, pts[1:]), route["segments"]):
+        mx, my = (a[0] + b[0]) // 2, (a[1] + b[1]) // 2
+        if area.collidepoint(mx, my):
+            _map_label(s, f, fmt_km(km), mx - 8, my + 18, area,
+                       PEAK)
+    # numbered points with names
+    role_colors = {"sender": GREEN, "relay": ACCENT,
+                   "dest": (255, 120, 200), "receiver": HOME_COLOR}
+    for i, (p, (x, y)) in enumerate(zip(route["points"], pts), 1):
+        color = role_colors.get(p["role"], TEXT)
+        pygame.draw.circle(s, color, (x, y), 13)
+        pygame.draw.circle(s, (10, 12, 16), (x, y), 13, 2)
+        num = f.value_sm.render(str(i), True, (10, 12, 16))
+        s.blit(num, (x - num.get_width() // 2,
+                     y - num.get_height() // 2))
+        _map_label(s, f, "%d %s (%s)" % (i, p["name"], p["role"]),
+                   x, y, area, color, dy=int(((i % 4) - 1.5) * 34))
+    # missing / ambiguous nodes note
+    notes = route.get("missing") or []
+    if notes:
+        lines = ["not on map: " + "; ".join(notes)]
+        t = fit_text([f.sm, f.mono_sm], lines[0], area.width - 48,
+                     ORANGE)[0]
+        box = pygame.Rect(area.x + 12, area.bottom - 122,
+                          t.get_width() + 24, 36)
+        shade = pygame.Surface(box.size, pygame.SRCALPHA)
+        shade.fill((10, 16, 28, 230))
+        s.blit(shade, box.topleft)
+        pygame.draw.rect(s, ORANGE, box, 1, border_radius=5)
+        s.blit(t, (box.x + 12, box.y + 7))
 
 
 def draw_map(app):
     """Offline map: local OSM tiles, contact points by type,
-    home marker, scale bar and OSM attribution."""
-    draw_header(app, "MeshCore map — offline")
+    home marker, scale bar and OSM attribution.  Route mode
+    (Y in the decoder) draws one frame's route instead."""
+    mv0 = app.map_view
+    draw_header(app, "MeshCore route — offline map"
+                if mv0.route else "MeshCore map — offline")
     s, f = app.screen, app.fonts
     mv = app.map_view
     area = pygame.Rect(0, 66, app.W, app.H - 66 - 46)
@@ -1068,10 +1158,11 @@ def draw_map(app):
             if surf is not None:
                 s.blit(surf, (area.x + tx * TILE - left,
                               area.y + ty * TILE - top))
-    # contact points
-    pts = mv.points()
-    radius = 6 if mv.zoom >= 11 else 4
+    # contact points (route mode draws the route instead)
+    pts = [] if mv.route else mv.points()
+    radius = 7 if mv.zoom >= 14 else 6 if mv.zoom >= 11 else 4
     visible = 0
+    labeled = []
     for c in pts:
         x, y = mv.project(c["lat"], c["lon"], area.width,
                           area.height)
@@ -1084,8 +1175,21 @@ def draw_map(app):
                            (int(x), int(y)), radius)
         pygame.draw.circle(s, (10, 12, 16), (int(x), int(y)),
                            radius, 1)
-    # home / origin marker
-    home = mv.home()
+        if mv.zoom >= 14:
+            labeled.append((c, int(x), int(y)))
+    # node names at street zoom, collision-limited
+    shown = []
+    for c, x, y in labeled:
+        if len(shown) >= 24:
+            break
+        if any(abs(x - sx) < 150 and abs(y - sy) < 30
+               for sx, sy in shown):
+            continue
+        shown.append((x, y))
+        _map_label(s, f, c["name"], x, y, area,
+                   TYPE_COLORS.get(c["type"], TEXT))
+    # home / origin marker (route mode labels it as a point)
+    home = None if mv.route else mv.home()
     if home is not None:
         hx, hy = mv.project(home[0], home[1], area.width,
                             area.height)
@@ -1101,7 +1205,7 @@ def draw_map(app):
             s.blit(label, (hx + 16, hy + 14))
     # selected (nearest to center) point ring + label
     sel = mv.selected
-    if sel is not None and sel["lat"] is not None:
+    if not mv.route and sel is not None and sel["lat"] is not None:
         x, y = mv.project(sel["lat"], sel["lon"], area.width,
                           area.height)
         x, y = int(area.x + x), int(area.y + y)
@@ -1123,10 +1227,18 @@ def draw_map(app):
     pygame.draw.line(s, ORANGE, (mx - 12, my), (mx + 12, my), 2)
     pygame.draw.line(s, ORANGE, (mx, my - 12), (mx, my + 12), 2)
     # status overlay: zoom / filter / counts / center
-    filter_label = MAP_FILTERS[mv.filter_idx][1]
-    stat = ("zoom %d   %s: %d visible / %d   center %.4f, %.4f"
-            % (mv.zoom, filter_label, visible, len(pts),
-               mv.lat, mv.lon))
+    if mv.route:
+        stat = ("zoom %d   %s   route %s, %d points"
+                % (mv.zoom, mv.route["title"],
+                   fmt_km(mv.route["total_km"]),
+                   len(mv.route["points"])))
+        if mv.route.get("trail"):
+            stat += "   trail %d" % len(mv.route["trail"])
+    else:
+        filter_label = MAP_FILTERS[mv.filter_idx][1]
+        stat = ("zoom %d   %s: %d visible / %d   center %.4f, %.4f"
+                % (mv.zoom, filter_label, visible, len(pts),
+                   mv.lat, mv.lon))
     t = f.value_sm.render(stat, True, TEXT)
     box = pygame.Rect(area.x + 12, area.y + 10,
                       t.get_width() + 24, 36)
@@ -1142,8 +1254,8 @@ def draw_map(app):
         s.blit(t, (area.x + 40, area.y + 64))
     # scale bar (nice round length near 120 px)
     mpp = meters_per_pixel(mv.lat, mv.zoom)
-    nice = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
-            100000]
+    nice = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000,
+            20000, 50000, 100000]
     meters = min(nice, key=lambda m: abs(m / mpp - 120))
     bar_w = int(meters / mpp)
     bx, by = area.x + 16, area.bottom - 34
@@ -1162,9 +1274,11 @@ def draw_map(app):
                      area.bottom - 30, attr.get_width() + 12, 24)
     pygame.draw.rect(s, (235, 240, 248, 200), bg)
     s.blit(attr, (bg.x + 6, bg.y + 3))
+    if mv.route:
+        _draw_route(app, area)   # route labels on top of overlays
     s.set_clip(None)
-    # nearest-point detail overlay
-    if mv.detail_open and sel is not None:
+    # nearest-point detail overlay (normal mode only)
+    if mv.detail_open and sel is not None and not mv.route:
         box = pygame.Rect(36, app.H - 46 - 118, app.W - 72, 106)
         pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
         pygame.draw.rect(s, ORANGE, box, 2, border_radius=5)
@@ -1181,6 +1295,9 @@ def draw_map(app):
                (box.x + 20, box.y + 56))
         draw_footer(app, "[A/B] close details  [D-pad] pan  "
                          "[Y] filter  [SEL+START] exit")
+    elif mv.route:
+        draw_footer(app, "[D-pad] pan  [L1/R1/X] zoom  "
+                         "[B] back to frame")
     else:
         draw_footer(app, "[D-pad] pan  [L1/R1/X] zoom  [Y] filter  "
                          "[A] nearest  [B] back")
@@ -1447,7 +1564,8 @@ HELP_ROWS = [
     ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
     ("A", "menu: favorites, presets, tools, squelch, speed, help"),
     ("A (MeshCore)", "frame details (D-pad selects); hold A = contacts"),
-    ("Map (menu)", "offline tiles + nodes: pan, L1/R1/X zoom, Y filter, A nearest"),
+    ("Y (MeshCore)", "route map: sender > relays > dest, distances"),
+    ("Map (menu)", "offline tiles z8-17 + nodes: pan, L1/R1/X zoom, Y filter"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),

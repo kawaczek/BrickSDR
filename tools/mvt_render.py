@@ -7,6 +7,12 @@ Deliberately small: land/water/landcover fills, roads with
 casing, boundaries and place labels — enough to read a map and
 see where the MeshCore nodes are.  Requires Pillow.
 
+OpenFreeMap planet tiles stop at zoom 14 (z15+ answers empty),
+but the z14 vector data already carries buildings, street
+names, house numbers and POIs, so zooms 15-17 are rendered by
+subdividing a z14 tile: render_tile(data, 16, sub=(dx, dy))
+draws the (dx, dy) sixteenth of the z14 tile at street level.
+
 MVT is protobuf; decoded here by hand (varint fields) so the
 tool needs no protobuf/mapbox dependencies.
 """
@@ -228,9 +234,148 @@ def _lines(draw, paths, extent, color, width):
                       joint="curve")
 
 
-def render_tile(data, zoom):
-    """MVT bytes -> 256x256 PNG bytes."""
+def _subdivide(layers, sub, levels):
+    """Crop/zoom decoded geometry to one sub-tile of the parent:
+    sub=(dx, dy) in units of the sub-tile, levels = zoom steps
+    above the parent (1 -> z15 quadrant, 3 -> z17).  Coordinates
+    stay in parent extent units, just shifted and scaled, so the
+    rest of the renderer does not care."""
+    if not levels:
+        return layers
+    factor = 1 << levels
+    out = {}
+    for name, (extent, feats) in layers.items():
+        step = extent / factor
+        ox, oy = sub[0] * step, sub[1] * step
+        new_feats = []
+        for f in feats:
+            paths = [[((x - ox) * factor, (y - oy) * factor)
+                      for x, y in path] for path in f["paths"]]
+            new_feats.append({"type": f["type"], "props": f["props"],
+                              "paths": paths})
+        out[name] = (extent, new_feats)
+    return out
+
+
+
+def _label_free(placed, rect):
+    return not any(rect[0] < p[2] and rect[2] > p[0] and
+                   rect[1] < p[3] and rect[3] > p[1] for p in placed)
+
+
+def _street_labels(img, draw, layer, zoom, placed):
+    """Street names along the longest segment of each named road
+    (transportation_name), rotated to the road direction."""
+    extent, feats = layer("transportation_name")
+    k = SIZE / float(extent)
+    major = ("motorway", "trunk", "primary", "secondary",
+             "tertiary")
+    cands = []
+    for f in feats:
+        cls = str(f["props"].get("class", ""))
+        if zoom == 14 and cls not in major:
+            continue
+        name = str(f["props"].get("name:pl")
+                   or f["props"].get("name") or "")
+        if not name:
+            continue
+        best = None
+        for path in f["paths"]:
+            for a, b in zip(path, path[1:]):
+                seg = math.hypot(b[0] - a[0], b[1] - a[1]) * k
+                if best is None or seg > best[0]:
+                    best = (seg, a, b)
+        if best:
+            cands.append((cls not in major, -best[0], name,
+                          best[1], best[2], best[0]))
+    font = _font(21 if zoom >= 16 else 20)
+    for _minor, _neg, name, a, b, seg in sorted(cands):
+        if len(placed) >= 40:
+            break
+        bbox = draw.textbbox((0, 0), name, font=font)
+        w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        if seg < w * 0.75:
+            continue
+        mx, my = (a[0] + b[0]) / 2 * k, (a[1] + b[1]) / 2 * k
+        if not (0 <= mx <= SIZE and 0 <= my <= SIZE):
+            continue
+        rect = (mx - w / 2, my - h / 2, mx + w / 2, my + h / 2)
+        if not _label_free(placed, rect):
+            continue
+        angle = math.degrees(math.atan2(-(b[1] - a[1]),
+                                        b[0] - a[0]))
+        if angle > 90:
+            angle -= 180
+        elif angle < -90:
+            angle += 180
+        label = Image.new("RGBA", (w + 8, h + 8), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(label)
+        ld.text((4 - bbox[0], 4 - bbox[1]), name, font=font,
+                fill=(70, 76, 88, 255), stroke_width=3,
+                stroke_fill=(255, 255, 255, 220))
+        label = label.rotate(angle, expand=True,
+                             resample=Image.BICUBIC)
+        img.paste(label, (int(mx - label.width / 2),
+                          int(my - label.height / 2)), label)
+        placed.append(rect)
+
+
+def _poi_labels(draw, layer, zoom, placed):
+    """Top-rank POI names at street zoom (rank 1 only, few)."""
+    extent, feats = layer("poi")
+    k = SIZE / float(extent)
+    font = _font(19)
+    drawn = 0
+    for f in feats:
+        if drawn >= 8 or len(placed) >= 44:
+            break
+        if f["props"].get("rank") != 1 or not f["paths"]:
+            continue
+        name = str(f["props"].get("name:pl")
+                   or f["props"].get("name") or "")
+        if not name or len(name) > 34:
+            continue
+        x, y = f["paths"][0][0]
+        x, y = x * k, y * k
+        if not (10 <= x <= SIZE - 10 and 10 <= y <= SIZE - 10):
+            continue
+        bbox = draw.textbbox((0, 0), name, font=font)
+        w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        rect = (x + 8, y - h / 2, x + 8 + w, y + h / 2)
+        if rect[2] > SIZE or not _label_free(placed, rect):
+            continue
+        placed.append(rect)
+        draw.ellipse((x - 4, y - 4, x + 4, y + 4),
+                     fill=(150, 90, 170))
+        draw.text((x + 8 - bbox[0], y - h / 2 - bbox[1]), name,
+                  font=font, fill=(90, 60, 110), stroke_width=3,
+                  stroke_fill=(255, 255, 255))
+        drawn += 1
+
+
+def _house_numbers(draw, layer):
+    extent, feats = layer("housenumber")
+    k = SIZE / float(extent)
+    font = _font(17)
+    for f in feats:
+        if not f["paths"]:
+            continue
+        num = str(f["props"].get("housenumber") or "")
+        x, y = f["paths"][0][0]
+        x, y = x * k, y * k
+        if not (0 <= x <= SIZE and 0 <= y <= SIZE):
+            continue
+        draw.text((x, y), num, font=font, fill=(120, 110, 100),
+                  anchor="mm", stroke_width=2,
+                  stroke_fill=(255, 255, 255))
+
+
+def render_tile(data, zoom, sub=None, parent_zoom=14):
+    """MVT bytes -> 256x256 PNG bytes.  For zoom > parent_zoom,
+    sub=(dx, dy) selects the sub-tile inside the parent tile."""
     layers = decode_tile(data)
+    if sub is not None and zoom > parent_zoom:
+        layers = _subdivide(layers, sub, zoom - parent_zoom)
     img = Image.new("RGB", (SIZE, SIZE), LAND)
     draw = ImageDraw.Draw(img)
 
@@ -257,7 +402,7 @@ def render_tile(data, zoom):
     for f in feats:
         _lines(draw, f["paths"], extent, WATER,
                3 if zoom >= 11 else 2)
-    if zoom >= 11:
+    if zoom >= 12:
         extent, feats = layer("building")
         for f in feats:
             _fill(draw, f["paths"], extent, (216, 200, 184),
@@ -279,7 +424,8 @@ def render_tile(data, zoom):
         cls = str(f["props"].get("class", "minor"))
         if cls in ROAD_STYLE:
             roads.append((order.index(cls), cls, f))
-    zoom_w = {8: 0.45, 9: 0.55, 10: 0.7, 11: 0.85}.get(zoom, 1.0)
+    zoom_w = {8: 0.45, 9: 0.55, 10: 0.7, 11: 0.85, 12: 1.0,
+              13: 1.2, 14: 1.45, 15: 1.8, 16: 2.3, 17: 3.0}.get(zoom, 1.0)
     for _rank, cls, f in sorted(roads, key=lambda r: r[0]):
         casing, _fill_c, width = ROAD_STYLE[cls]
         if zoom <= 9 and cls in ("minor", "service", "path",
@@ -305,12 +451,19 @@ def render_tile(data, zoom):
             continue
         if zoom == 10 and PLACE_RANK[cls] > 2:
             continue
+        if zoom >= 15 and PLACE_RANK[cls] < 3:
+            continue        # city/town names would repeat per tile
+        if zoom >= 17 and PLACE_RANK[cls] < 5:
+            continue
         name = (f["props"].get("name:pl") or f["props"].get("name")
                 or "")
         if not name:
             continue
         x, y = f["paths"][0][0]
         k = SIZE / float(extent)
+        if not (-40 <= x * k <= SIZE + 40
+                and -40 <= y * k <= SIZE + 40):
+            continue
         labels.append((PLACE_RANK[cls], str(name), x * k, y * k))
     placed = []
     for rank, name, x, y in sorted(labels):
@@ -318,6 +471,8 @@ def render_tile(data, zoom):
             break
         size = (30 if rank == 0 else 26 if rank == 1 else 22) \
             if zoom >= 10 else (28 if rank == 0 else 24)
+        if zoom >= 15:
+            size = 24 if rank <= 3 else 21
         font = _font(size, bold=rank <= 1)
         bbox = draw.textbbox((0, 0), name, font=font)
         w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
@@ -329,6 +484,12 @@ def render_tile(data, zoom):
         draw.text((x - w / 2, y - h / 2), name, font=font,
                   fill=(40, 44, 52), stroke_width=3,
                   stroke_fill=(255, 255, 255))
+    if zoom >= 14:
+        _street_labels(img, draw, layer, zoom, placed)
+    if zoom >= 16:
+        _poi_labels(draw, layer, zoom, placed)
+    if zoom >= 17:
+        _house_numbers(draw, layer)
     img = img.resize((256, 256), Image.LANCZOS)
     img = img.quantize(colors=64)
     out = io.BytesIO()

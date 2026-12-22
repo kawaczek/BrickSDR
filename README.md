@@ -74,15 +74,41 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 - **MeshCore decoder** — live LoRa frame list on 869.618 MHz
   (SF8 / BW 62.5 kHz / CR 4/8, private sync word 0x12): packet type,
   route, hop count and path, length, SNR, level and CFO.
-  Adverts show the node name and type; channel and direct-message
-  payloads are encrypted, so only their metadata is shown. The DSP
+  Adverts show the node name and type; direct-message payloads
+  stay encrypted metadata, but GRP_TXT channel frames decrypt
+  live when the channel is known (see channels below). The DSP
   (preamble detection, CFO/STO synchronization, dechirp/FFT,
   deinterleave, Hamming, dewhitening, CRC-16) runs in the C helper
   `bin/bricksdr_meshcore` fed by `rtl_sdr` at 250 kS/s; L1/R1 adjusts
   gain, D-pad up/down selects a frame, A opens its details (all
   sender/destination candidates from contacts, path with node
   names, metrics, estimated airtime, raw/payload hex; D-pad
-  scrolls, B back), hold A opens contacts, B returns to the menu.
+  scrolls, B back), Y opens the frame's route on the offline map
+  (sender > relays > destination > home, with segment distances
+  and total length; positions from the advert GPS and contacts,
+  ambiguous/unknown nodes noted instead of guessed, past advert
+  positions from the frame log drawn as a trail), hold A opens
+  contacts, B returns to the menu. Every decoded frame is
+  appended to `logs/meshcore-YYYY-MM-DD.jsonl` in the app folder
+  (time, type, route, hops, path hashes and names,
+  sender/destination candidates, length, SNR, level, CFO, CRC,
+  packet/payload hex, advert position; flushed and fsynced per
+  frame, rotated daily) — the decoder screen shows the log file
+  and frame count, and the **MeshCore frame log** menu item lists
+  the last logged frames. Logs are your own network data and
+  gitignored.
+- **MeshCore channels** — GRP_TXT frames are tried against a
+  channel database (AES-128-ECB + HMAC, MAC decides): the
+  built-in Public channel plus ~180 known public hashtag
+  channels (topics and Polish cities; hashtag keys derive from
+  the name, SHA256("#name")[:16]) decrypt out of the box, and
+  your own channels go into local `meshcore-channels.json`
+  (gitignored) via `tools/add_meshcore_channel.py '#gorzow'`
+  (private channels take `--name x --key <hex|base64>`). A
+  decrypted frame shows channel, sender and text on the frame
+  list, in details and in the frame log; unknown channels stay
+  encrypted metadata. The **MeshCore channels** menu item lists
+  the database.
 - **MeshCore contacts** — with a local `meshcore-contacts.json` in
   the app folder, sender/destination/path hashes on the decoder
   screen resolve to node names with type and distance/position
@@ -102,11 +128,15 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   repeater/all/companion/room/sensor, companions blue, rooms
   orange, sensors violet), the home/origin node (FG-ZAW01-RPT)
   marked HOME, a scale bar and the OSM attribution. D-pad pans,
-  L1/R1 or X zooms (8–12), A shows the nearest point's details,
-  B goes back. No network is used on the device: download the
-  tiles once with `tools/download_map_tiles.py --zip` (zoom 8–10
-  for western Poland, 11 around contacts, 12 around Gorzów and
-  on contact tiles; missing tiles fall back to a scaled parent)
+  L1/R1 or X zooms (8–17, street level with buildings, street
+  names and house numbers over Gorzów; node names from zoom 14),
+  A shows the nearest point's details, B goes back. No network
+  is used on the device: download the tiles once with
+  `tools/download_map_tiles.py --zip` (zoom 8–10 for western
+  Poland, 11–15 around contacts, 13–17 over Gorzów; OpenFreeMap
+  planet tiles stop at z14, so z15–17 are rendered locally by
+  subdividing z14 vector tiles; missing tiles fall back to a
+  scaled parent)
   and copy `maps/tiles.zip` to the app folder (a single file —
   loose tiles would waste ~150 MB of exFAT clusters). Tiles and contacts are
   gitignored and never ship in this repo. OpenFreeMap © OpenMapTiles, data ©
@@ -138,6 +168,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
 | A | menu: favorites, band presets, tools, squelch, waterfall speed, help |
 | A (MeshCore decoder) | frame details (D-pad up/down selects the frame); hold A = contacts |
+| Y (MeshCore decoder/details) | route map for the selected frame |
 | A (contacts) | map centered on the selected node |
 | Map | D-pad pan, L1/R1 or X zoom, Y type filter, A nearest point, B back |
 | START | add current frequency to favorites |
@@ -200,7 +231,10 @@ bricksdr/            app package (modular, no monolith)
   adsb.py            ADS-B / Mode S decoder
   meshcore.py        MeshCore packet metadata + decoder pipeline
   contacts.py        MeshCore contact book (local JSON, name lookup)
-  mapview.py         offline OSM tiles + node points (map screen)
+  mapview.py         offline OSM tiles z8-17 + node points (map)
+  route.py           frame route: sender/relays/dest + distances
+  framelog.py        daily JSONL frame log (logs/, gitignored)
+  channels.py        channel database + GRP_TXT decryption (AES)
   procs.py           safe starting/killing of rtl_* processes
   ui.py              pygame screen drawing (SDR# style)
   app.py             main loop, states, buttons

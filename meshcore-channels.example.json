@@ -1,0 +1,6 @@
+{"channels": [
+  {"name": "#gorzow", "kind": "hashtag"},
+  {"name": "#test", "kind": "hashtag"},
+  {"name": "private-example", "kind": "private",
+   "key": "00000000000000000000000000000000"}
+]}

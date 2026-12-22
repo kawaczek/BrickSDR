@@ -59,8 +59,15 @@ MENU_FUNCS = [
      "desc": "local contact list: filter companion/repeater/room, "
              "node details, A opens the map", "kind": "contacts"},
     {"id": "meshcore_map", "title": "MeshCore map (offline)",
-     "desc": "local OSM tiles + known nodes: repeaters by default, "
-             "Y filter, A nearest point", "kind": "map"},
+     "desc": "local OSM tiles z8-17 + known nodes: repeaters by "
+             "default, Y filter, A nearest point", "kind": "map"},
+    {"id": "meshcore_channels", "title": "MeshCore channels",
+     "desc": "known GRP_TXT channels decrypted live: Public + "
+             "hashtags + local meshcore-channels.json",
+     "kind": "meshcore_channels"},
+    {"id": "meshcore_log", "title": "MeshCore frame log",
+     "desc": "last frames from logs/meshcore-YYYY-MM-DD.jsonl "
+             "(decoder appends every frame)", "kind": "meshcore_log"},
     {"id": "meshcore", "title": "MeshCore scan 869.3–869.9",
      "desc": "rtl_power 60 s, peak-hold spectrum", "kind": "scan",
      "args": ["-f", "869.3M:869.9M:1k", "-g", "40", "-i", "5", "-e", "60"],

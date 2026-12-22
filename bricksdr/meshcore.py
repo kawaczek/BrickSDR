@@ -28,6 +28,8 @@ import time
 from datetime import datetime
 
 from .config import BIN_DIR, rtl_block_size, tool_env
+from .channels import ChannelBook
+from .framelog import FrameLogger
 from .procs import TailReader, kill_tree, spawn
 
 MESHCORE_FREQ = 869_618_000
@@ -86,7 +88,7 @@ def _parse_advert(payload):
     return out
 
 
-def parse_packet(data, contacts=None):
+def parse_packet(data, contacts=None, channels=None):
     """Raw MeshCore packet bytes -> metadata dict (never raises).
 
     With a ContactBook, sender/destination/path hashes resolve to
@@ -100,6 +102,8 @@ def parse_packet(data, contacts=None):
            "header": data[0] if data else 0, "ptype": -1,
            "route_code": -1, "payload_offset": 0,
            "channel_hash": "", "advert": None,
+           "channel_name": "", "channel_sender": "",
+           "channel_text": "", "channel_ts": None,
            "airtime_ms": airtime_ms(len(data)) if data else 0}
     if not data:
         return out
@@ -201,7 +205,19 @@ def parse_packet(data, contacts=None):
         detail_parts.append(" · ".join(bits + ["enc"]))
     elif ptype in (5, 6) and len(payload) >= 1:
         out["channel_hash"] = "%02x" % payload[0]
-        detail_parts.append("channel %02x  enc" % payload[0])
+        decoded = channels.try_decrypt(payload) \
+            if channels is not None else None
+        if decoded:
+            out["channel_name"] = decoded["channel"]
+            out["channel_sender"] = decoded["sender"]
+            out["channel_text"] = decoded["text"]
+            out["channel_ts"] = decoded["timestamp"]
+            out["sender_label"] = decoded["sender"]
+            title = decoded["channel"]
+            detail_parts.append("%s: %s" % (decoded["sender"],
+                                            decoded["text"]))
+        else:
+            detail_parts.append("channel %02x  enc" % payload[0])
     elif ptype == 7 and len(payload) >= 1:
         # ANON_REQ: dest hash, then the sender's full public key
         # (so a node not in the contact list can still be answered)
@@ -229,8 +245,9 @@ def parse_packet(data, contacts=None):
 class MeshcoreDecoder:
     """rtl_sdr -> bricksdr_meshcore pipeline -> frame list."""
 
-    def __init__(self, contacts=None):
+    def __init__(self, contacts=None, channels=None):
         self.contacts = contacts   # ContactBook or None
+        self.channels = channels or ChannelBook()
         self.rtl = None
         self.helper = None
         self.thread = None
@@ -242,6 +259,7 @@ class MeshcoreDecoder:
         self.error = ""
         self.tail = None
         self.gain_db = 40.2
+        self.logger = FrameLogger()   # logs/meshcore-*.jsonl
 
     @staticmethod
     def available():
@@ -256,6 +274,7 @@ class MeshcoreDecoder:
         self.stop()
         if self.contacts is not None:
             self.contacts.reload()   # pick up a refreshed export
+        self.channels.reload()
         self.gain_db = gain_db
         self.frames = []
         self.count = 0
@@ -282,6 +301,7 @@ class MeshcoreDecoder:
         self.rtl.stdout.close()     # helper owns the read end now
         self.tail = TailReader(self.rtl.stderr)
         self.error = ""
+        self.logger.start()     # append to today's frame log
         self.started_at = time.time()
         self.thread = threading.Thread(target=self._reader, daemon=True)
         self.thread.start()
@@ -306,6 +326,7 @@ class MeshcoreDecoder:
         rtl, self.rtl = self.rtl, None
         kill_tree(helper)
         kill_tree(rtl)
+        self.logger.close()     # flush/fsync done per frame
         if self.thread is not None and self.thread.is_alive():
             self.thread.join(timeout=1)
         self.thread = None
@@ -330,7 +351,8 @@ class MeshcoreDecoder:
                     data = bytes.fromhex(ev.get("hex", ""))
                 except ValueError:
                     continue
-                frame = parse_packet(data, self.contacts)
+                frame = parse_packet(data, self.contacts,
+                                     self.channels)
                 frame.update({
                     "when": datetime.now().strftime("%H:%M:%S"),
                     "crc_ok": bool(ev.get("crc_ok")),
@@ -342,6 +364,7 @@ class MeshcoreDecoder:
                 })
                 self.frames.append(frame)
                 del self.frames[:-100]
+                self.logger.log(frame, self.contacts)
                 if frame["crc_ok"]:
                     self.count += 1
                 else:

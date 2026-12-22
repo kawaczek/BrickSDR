@@ -10,3 +10,5 @@ bricksdr.log
 *.csv
 .DS_Store
 maps/
+logs/
+meshcore-channels.json
