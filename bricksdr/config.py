@@ -129,7 +129,8 @@ def fmt_bandwidth(hz):
 
 # --- squelch (channel-power threshold in the C helper) ---
 # Levels in dBFS of the filtered channel; None = off (always open).
-# START+L2/R2 adjusts the current mode. Defaults: off for WFM
+# Hold Y (or the Squelch menu item) adjusts the current mode.
+# Defaults: off for WFM
 # (broadcast FM is always there), -40 dBFS for NFM/AM so band
 # noise stays silent until a signal opens the gate. Synthetic
 # calibration: receiver noise alone sits near -45 dBFS in a

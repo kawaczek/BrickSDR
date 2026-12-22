@@ -16,12 +16,14 @@ Controls (Trimui Brick / Knulli):
   X cycles the step (underline follows)   L1/R1 gain -/+
   L2/R2 channel bandwidth -/+
   Y mode (off/WFM/NFM/AM) — the waterfall also works with sound
+  Hold Y (>600 ms) squelch adjustment: D-pad up/down or L2/R2
+    changes the threshold for the current mode, B or Y again
+    exits (off for WFM by default, -40 dBFS for NFM/AM; the
+    SQUELCH box turns green while the gate is open). The menu
+    has a Squelch item too, plus Help / button map.
   A menu (cancels the marker)   B marker: enter / accept to center
   (B NEVER closes the app; in menus/screens B = back)
-  START (alone) add the current frequency to Favorites
-  START+L2/R2 squelch threshold -/+ for the current mode
-    (off for WFM by default, -40 dBFS for NFM/AM; the SQL box
-     turns green while the gate is open)
+  START add the current frequency to Favorites
   MENU record audio to WAV (recordings/, REC + time on screen;
     menu item too) — records what plays, across retunes
   Last settings (freq/mode/bandwidth/gain/step/squelch) are
@@ -118,8 +120,12 @@ class BrickSDR:
         self._state_saved_at = 0.0
         self._smeter_snr = None
         self._smeter_seq = -1
-        self._start_pending = False   # START held: favorite on release,
-        self._start_used = False      # unless L2/R2 used it as modifier
+        self._start_pending = False   # START held: favorite on release
+                                      # (so SELECT+START exits cleanly)
+        self.squelch_edit = False     # hold Y: squelch adjustment overlay
+        self.squelch_edit_mode = None  # mode whose threshold is edited
+        self._y_press_at = None       # Y held since (short/long press)
+        self._y_long_fired = False    # long press already handled
         self.unified = helper_available()  # waterfall+sound from a single IQ stream
         self.waterfall = WaterfallStream()
         self.audio = AudioDemod()    # fallback only, without the C helper
@@ -229,18 +235,82 @@ class BrickSDR:
             return None
         return SQUELCH_LEVELS[self.squelch_idx[mode]]
 
-    def adjust_squelch(self, delta):
-        mode = MODES[self.mode_idx]
+    def adjust_squelch(self, delta, mode=None):
+        mode = mode or self.squelch_edit_mode or MODES[self.mode_idx]
         if mode not in SQUELCH_DEFAULT_IDX:
-            self.toast("Squelch: turn audio on with Y first")
-            return
+            mode = MODES[self.suggested_mode_idx]
+        if mode not in SQUELCH_DEFAULT_IDX:
+            mode = "WFM"
         self.squelch_idx[mode] = max(
             0, min(len(SQUELCH_LEVELS) - 1,
                    self.squelch_idx[mode] + delta))
-        self.toast("Squelch %s: %s" % (mode,
-                                       fmt_squelch(self.squelch_idx[mode])))
+        if not self.squelch_edit:
+            self.toast("Squelch %s: %s"
+                       % (mode, fmt_squelch(self.squelch_idx[mode])))
         self.save_state_now()
-        self.retune()
+        if mode == MODES[self.mode_idx]:
+            self.retune()
+
+    def enter_squelch_edit(self):
+        mode = MODES[self.mode_idx]
+        if mode not in SQUELCH_DEFAULT_IDX:
+            mode = MODES[self.suggested_mode_idx]
+        if mode not in SQUELCH_DEFAULT_IDX:
+            mode = "WFM"
+        self.squelch_edit = True
+        self.squelch_edit_mode = mode
+        self.marker_mode = False
+        self.marker_offset = 0
+
+    def exit_squelch_edit(self):
+        self.squelch_edit = False
+        self.squelch_edit_mode = None
+
+    def cycle_mode(self):
+        """Short Y: next demodulation mode."""
+        self.scanner.stop()           # manual takeover from the scanner
+        self.waterfall.rds.clear(self.freq)
+        if self.mode_idx == 0 and self.suggested_mode_idx not in (0, 1):
+            self.mode_idx = self.suggested_mode_idx
+        else:
+            self.mode_idx = (self.mode_idx + 1) % len(MODES)
+        self.retune(delay=0.15)
+
+    def y_press(self, now=None):
+        """Y down: in squelch edit Y exits at once; otherwise start
+        timing — short press cycles the mode on release, holding
+        >600 ms opens squelch adjustment (poll_long_press)."""
+        if self.state != "waterfall":
+            return
+        if self.squelch_edit:
+            self.exit_squelch_edit()
+            self._y_press_at = None
+            self._y_long_fired = True   # release must not cycle the mode
+            return
+        if self._y_press_at is None:
+            self._y_press_at = time.time() if now is None else now
+            self._y_long_fired = False
+
+    def y_release(self, now=None):
+        if self._y_press_at is None:
+            return
+        held = (time.time() if now is None else now) - self._y_press_at
+        self._y_press_at = None
+        if self._y_long_fired:
+            self._y_long_fired = False
+            return
+        if held >= 0.6:
+            self.enter_squelch_edit()
+        elif self.state == "waterfall":
+            self.cycle_mode()
+
+    def poll_long_press(self, now=None):
+        if self._y_press_at is None or self._y_long_fired:
+            return
+        if (time.time() if now is None else now) - self._y_press_at >= 0.6:
+            self._y_long_fired = True
+            if self.state == "waterfall" and not self.squelch_edit:
+                self.enter_squelch_edit()
 
     def toggle_recording(self):
         if self.recorder.active:
@@ -321,6 +391,20 @@ class BrickSDR:
                 "title": "Record audio (WAV)", "kind": "record",
                 "desc": "records what plays to recordings/ — "
                         "or MENU on the waterfall"})
+        sql_mode = MODES[self.mode_idx]
+        if sql_mode not in SQUELCH_DEFAULT_IDX:
+            sql_mode = MODES[self.suggested_mode_idx]
+        if sql_mode not in SQUELCH_DEFAULT_IDX:
+            sql_mode = "WFM"
+        items.append({
+            "title": "Squelch", "kind": "squelch",
+            "desc": "%s threshold %s — D-pad up/down or L2/R2, "
+                    "B/Y done (or hold Y on the waterfall)"
+                    % (sql_mode,
+                       fmt_squelch(self.squelch_idx[sql_mode]))})
+        items.append({
+            "title": "Help / button map", "kind": "help",
+            "desc": "what every button does"})
         items.extend(func_items())
         return items
 
@@ -512,6 +596,7 @@ class BrickSDR:
         Explicitly choosing a preset/favorite clears the pause."""
         self.paused = False
         self.waterfall.paused = False
+        self.exit_squelch_edit()
         self.marker_mode = False
         self.marker_offset = 0
         self.freq = item["freq"]
@@ -566,6 +651,14 @@ class BrickSDR:
             if self.recorder.active:
                 self.state = "waterfall"
                 self.start_stream(delay=0.05)
+            return
+        if item["kind"] == "squelch":
+            self.state = "waterfall"
+            self.enter_squelch_edit()
+            self.start_stream(delay=0.05)
+            return
+        if item["kind"] == "help":
+            self.state = "help"
             return
         if item["kind"] in ("preset", "favorite"):
             self.scanner.stop()
@@ -709,6 +802,8 @@ class BrickSDR:
 
     # ---------- input ----------
     def on_action(self):      # A
+        if self.squelch_edit:
+            return              # B or Y exits squelch adjustment
         if self.state == "waterfall":
             self.scanner.stop()         # A ends the scanner and opens the menu
             self.marker_mode = False    # A cancels the marker and opens the menu
@@ -721,7 +816,11 @@ class BrickSDR:
             self.start_job(self.menu_items()[self.menu_sel])
 
     def on_back(self):        # B: marker/back, NEVER exits the app
-        if self.state == "waterfall" and self.scanner.active:
+        if self.squelch_edit:
+            self.exit_squelch_edit()
+        elif self.state == "help":
+            self.state = "menu"
+        elif self.state == "waterfall" and self.scanner.active:
             self.scanner.stop()         # B stops the scanner on the current one
             item = self.scanner.current()
             if item:
@@ -762,7 +861,10 @@ class BrickSDR:
             self.retune(delay=0.05)     # D-pad = retry the dongle
 
     def on_nav(self, dx, dy):
-        if self.state == "waterfall" and self.scanner.active:
+        if self.squelch_edit and self.state == "waterfall":
+            if dy:
+                self.adjust_squelch(dy)
+        elif self.state == "waterfall" and self.scanner.active:
             # scanner takes priority: left/right (and down/up)
             # previous/next favorite
             now = time.time()
@@ -810,11 +912,9 @@ class BrickSDR:
         elif btn == 4:
             self.on_back()
         elif btn == 13 and 14 not in self._buttons_held:
-            # START alone adds to Favorites on RELEASE, so that
-            # START+L2/R2 can adjust squelch instead (modifier).
-            # SELECT+START = exit, handled by the loop first.
+            # START adds to Favorites on RELEASE, so SELECT+START
+            # (exit, handled by the loop first) adds nothing.
             self._start_pending = True
-            self._start_used = False
         elif btn == 12:
             # MENU: record audio toggle
             if self.state in ("waterfall", "menu"):
@@ -829,23 +929,16 @@ class BrickSDR:
         elif self.state == "waterfall":
             if btn == 6:                      # X: step
                 self.step_idx = (self.step_idx + 1) % len(STEPS)
-            elif btn == 7:                    # Y: demodulation mode
-                self.scanner.stop()           # manual takeover from the scanner
-                self.waterfall.rds.clear(self.freq)
-                if self.mode_idx == 0 and self.suggested_mode_idx not in (0, 1):
-                    self.mode_idx = self.suggested_mode_idx
-                else:
-                    self.mode_idx = (self.mode_idx + 1) % len(MODES)
-                self.retune(delay=0.15)
+            elif btn == 7:                    # Y: short = mode, hold = squelch
+                self.y_press()
             elif btn == 8:                    # L1: gain -
                 self.gain_idx = max(0, self.gain_idx - 1)
                 self.retune()
             elif btn == 9:                    # R1: gain +
                 self.gain_idx = min(len(GAINS) - 1, self.gain_idx + 1)
                 self.retune()
-            elif btn in (10, 11) and 13 in self._buttons_held:
-                # START+L2/R2: squelch threshold -/+
-                self._start_used = True
+            elif btn in (10, 11) and self.squelch_edit:
+                # in squelch adjustment L2/R2 = threshold -/+
                 self.adjust_squelch(-1 if btn == 10 else 1)
             elif btn in (10, 11):             # L2/R2: channel bandwidth -/+
                 mode = MODES[self.mode_idx]
@@ -897,7 +990,7 @@ class BrickSDR:
             elif k == pygame.K_q:
                 self.on_button(6)
             elif k == pygame.K_w:
-                self.on_button(7)
+                self.y_press()
             elif k == pygame.K_a:
                 self.on_button(8)
             elif k == pygame.K_s:
@@ -917,6 +1010,8 @@ class BrickSDR:
             elif k == pygame.K_DELETE:
                 self.on_button(6)       # delete favorite (in menu)
         elif event.type == pygame.KEYUP:
+            if event.key == pygame.K_w:
+                self.y_release()
             self._keys_held.discard(event.key)
             if event.key in self._ARROWS and not \
                     (self._keys_held & set(self._ARROWS)):
@@ -936,10 +1031,11 @@ class BrickSDR:
                 self.on_button(event.button)
         elif event.type == pygame.JOYBUTTONUP:
             self._buttons_held.discard(event.button)
+            if event.button == 7:
+                self.y_release()
             if event.button == 13 and self._start_pending:
                 self._start_pending = False
-                if not self._start_used and \
-                        self.state in ("waterfall", "menu"):
+                if self.state in ("waterfall", "menu"):
                     self.add_current_favorite()
 
     def draw(self):
@@ -957,6 +1053,8 @@ class BrickSDR:
             ui.draw_decoder(self)
         elif self.state == "adsb":
             ui.draw_adsb(self)
+        elif self.state == "help":
+            ui.draw_help(self)
 
     def run(self):
         atexit.register(self.cleanup)
@@ -975,6 +1073,7 @@ class BrickSDR:
                     self.running = False
                     break
                 self.poll_repeat()
+                self.poll_long_press()
                 if time.time() >= self._dongle_next_check:
                     self._dongle_next_check = time.time() + 2.0
                     self.dongle_ok, self.dongle_txt = dongle_status()

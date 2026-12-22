@@ -34,8 +34,8 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   PTY and RadioText under the frequency digits. Needs channel bandwidth
   ≥ 160 kHz.
 - **Squelch** — channel-power gate in the C helper (3 dB hysteresis,
-  ~300 ms hang, click-free ramp): START+L2/R2 adjusts the threshold for
-  the current mode (off for WFM by default, -40 dBFS for NFM/AM so band
+  ~300 ms hang, click-free ramp): hold Y (or the Squelch menu item) adjusts the
+  threshold for the current mode (off for WFM by default, -40 dBFS for NFM/AM so band
   noise stays silent). The SQUELCH box turns green while the gate is open.
 - **Audio recording** — MENU button (or the menu item) records what plays
   to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
@@ -73,16 +73,20 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | X | cycle tuning step (in menu: delete favorite) |
 | L1 / R1 | gain − / + |
 | L2 / R2 | bandwidth (channel width) − / + |
-| Y | mode: spectrum → WFM → NFM → AM |
+| Y (short) | mode: spectrum → WFM → NFM → AM |
+| Y (hold >600 ms) | squelch adjustment: D-pad up/down or L2/R2 threshold, B/Y done |
 | B | marker on the waterfall / back from screens (never closes the app) |
-| A | menu: favorites, band presets, tools |
-| START | add current frequency to favorites (on release) |
-| START + L2 / R2 | squelch threshold − / + |
-| MENU | record audio to WAV (start/stop) |
+| A | menu: favorites, band presets, tools, squelch, help |
+| START | add current frequency to favorites |
+| MENU | record audio to WAV (press again to stop) |
 | SELECT | pause waterfall and audio (SELECT again resumes) |
 | SELECT + START | exit the app |
 
-A keyboard works too (arrows, Enter/Z, Esc/X, F = favorite, R = record, [/] = squelch −/+).
+The menu also has a **Squelch** item (same adjustment) and
+**Help / button map** with this table on screen.
+
+A keyboard works too (arrows, Enter/Z=A, Esc/X=B, W=Y incl. hold,
+Q=step, A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=squelch).
 
 ## Installing on Trimui Brick / Knulli
 

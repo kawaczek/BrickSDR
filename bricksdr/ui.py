@@ -15,8 +15,8 @@ import pygame
 from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      DIGIT_DIM, FFT_N, GAINS, GREEN, GRID, MODES, MUTED,
                      ORANGE, PANEL, PANEL_SEL, PEAK, RED, SELFTEST, SPEC_BG,
-                     STEPS, TEXT, TRACE, TRACE_FILL, fmt_bandwidth, fmt_freq,
-                     fmt_squelch, fmt_step)
+                     SQUELCH_LEVELS, STEPS, TEXT, TRACE, TRACE_FILL,
+                     fmt_bandwidth, fmt_freq, fmt_squelch, fmt_step)
 
 
 class Fonts:
@@ -419,17 +419,21 @@ def draw_waterfall(app):
         pygame.draw.rect(s, ORANGE, banner, 2)
         s.blit(f.md.render(app.scanner.status_text(time.time()),
                            True, TEXT), (x0 + 14, sy0 + 6))
+    if getattr(app, "squelch_edit", False):
+        draw_squelch_overlay(app)
     draw_toast(app)
-    if getattr(app, "scanner", None) is not None and app.scanner.active:
+    if getattr(app, "squelch_edit", False):
+        draw_footer(app, "Squelch: ↑↓ or [L2/R2] threshold "
+                         "[B] or [Y] done [SEL+START] exit")
+    elif getattr(app, "scanner", None) is not None and app.scanner.active:
         draw_footer(app, "Scanner: ←→ previous/next [B] stop on "
                          "current [A] menu [SEL+START] exit")
     elif getattr(app, "marker_mode", False):
         draw_footer(app, "Marker: ←→ step ↑↓ x10 [B] accept to center "
                          "[A] menu/cancel [SEL+START] exit")
     else:
-        draw_footer(app, "←→ digit ↑↓ tune [Y] mode [B] marker "
-                         "[A] menu [MENU] REC [START+L2/R2] squelch "
-                         "[SEL+START] exit")
+        draw_footer(app, "←→ digit ↑↓ tune [Y] mode [hold Y] squelch "
+                         "[B] marker [A] menu [MENU] REC [SEL+START] exit")
     flip()
 
 
@@ -716,4 +720,95 @@ def draw_adsb(app):
         y += 76
     draw_footer(app, "[L1/R1] gain    [B] stop and back to menu    "
                      "[SEL+START] exit")
+    flip()
+
+
+def draw_squelch_overlay(app):
+    """Big squelch adjustment panel (hold Y): threshold, level bar,
+    gate state and live channel level."""
+    s, f = app.screen, app.fonts
+    mode = app.squelch_edit_mode or MODES[app.mode_idx]
+    idx = app.squelch_idx[mode]
+    level = SQUELCH_LEVELS[idx]
+    wf = app.waterfall
+    box = pygame.Rect(app.W // 2 - 330, 210, 660, 300)
+    shade = pygame.Surface(box.size, pygame.SRCALPHA)
+    shade.fill((10, 16, 28, 238))
+    s.blit(shade, box.topleft)
+    pygame.draw.rect(s, ORANGE, box, 3, border_radius=8)
+    s.blit(f.lg.render("SQUELCH — %s" % mode, True, TEXT),
+           (box.x + 32, box.y + 22))
+    big = pygame.font.SysFont("dejavusans", 64, bold=True)
+    txt = "OFF" if level is None else "%d dB" % level
+    t = big.render(txt, True, ACCENT if level is not None else MUTED)
+    s.blit(t, (box.x + 32, box.y + 66))
+    if level is None:
+        gate, gate_col = "Gate always open", MUTED
+    elif wf.squelch_open:
+        gate, gate_col = "Gate OPEN — audio passes", GREEN
+    else:
+        gate, gate_col = "Gate closed — silence", ORANGE
+    s.blit(f.md.render(gate, True, gate_col), (box.x + 320, box.y + 86))
+    if wf.channel_db is not None:
+        s.blit(f.md.render("channel %.0f dBFS" % wf.channel_db,
+                           True, MUTED), (box.x + 320, box.y + 122))
+    # level bar: OFF + -60..-10 dB, marker on the current threshold
+    bar = pygame.Rect(box.x + 32, box.y + 176, box.width - 64, 26)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    n = len(SQUELCH_LEVELS)
+    for i in range(n):
+        xx = bar.x + bar.width * i // (n - 1)
+        pygame.draw.line(s, GRID, (xx, bar.y + 4), (xx, bar.bottom - 4), 1)
+        lab = f.label.render(fmt_squelch(i).replace(" dB", ""), True,
+                             TEXT if i == idx else MUTED)
+        s.blit(lab, (max(bar.x, min(bar.right - lab.get_width(),
+                                    xx - lab.get_width() // 2)),
+                     bar.bottom + 8))
+    mx = bar.x + bar.width * idx // (n - 1)
+    pygame.draw.polygon(s, ORANGE,
+                        [(mx, bar.y - 4), (mx - 10, bar.y - 20),
+                         (mx + 10, bar.y - 20)])
+    pygame.draw.line(s, ORANGE, (mx, bar.y), (mx, bar.bottom), 3)
+    s.blit(f.sm.render("D-pad up/down or L2/R2 — threshold    "
+                       "B or Y — done", True, MUTED),
+           (box.x + 32, box.bottom - 40))
+
+
+HELP_ROWS = [
+    ("D-pad left/right", "select the highlighted frequency digit"),
+    ("D-pad up/down", "change the digit value (menu: navigate)"),
+    ("X", "cycle tuning step (menu: delete favorite)"),
+    ("L1 / R1", "gain - / +"),
+    ("L2 / R2", "channel bandwidth - / + (squelch edit: threshold)"),
+    ("Y (short)", "mode: spectrum / WFM / NFM / AM"),
+    ("Y (hold)", "squelch adjustment — up/down or L2/R2, B/Y done"),
+    ("B", "marker on the waterfall / back (never exits)"),
+    ("A", "menu: favorites, presets, tools, squelch, help"),
+    ("START", "add current frequency to favorites"),
+    ("MENU", "record audio to WAV (press again to stop)"),
+    ("SELECT", "pause waterfall and audio (again resumes)"),
+    ("SELECT + START", "exit the app"),
+    ("Keyboard", "arrows, Enter/Z=A, Esc/X=B, W=Y (hold too), Q=step, "
+     "A/S=gain, ,/.=bandwidth, F=fav, R=rec, [/]=squelch"),
+]
+
+
+def draw_help(app):
+    """Help / button map screen, B back to the menu."""
+    draw_header(app, "Help / button map")
+    s, f = app.screen, app.fonts
+    box = pygame.Rect(48, 84, app.W - 96, app.H - 84 - 62)
+    pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    y = box.y + 18
+    for key, desc in HELP_ROWS:
+        k = f.value_sm.render(key, True, ACCENT)
+        s.blit(k, (box.x + 28, y))
+        d = f.sm.render(desc, True, TEXT)
+        if d.get_width() > box.width - 300:
+            d = f.mono_sm.render(desc, True, TEXT)
+        s.blit(d, (box.x + 272, y + 1))
+        y += 40
+    draw_footer(app, "[B] back to menu    [SEL+START] exit")
     flip()

@@ -196,7 +196,8 @@ def run_selftest(app):
 
     # Y cycle: WFM -> NFM -> AM -> off -> WFM; waterfall runs in each
     for _ in range(4):
-        app.on_button(7)
+        app.on_button(7)                # Y press...
+        app.y_release()                 # ...short release cycles mode
         app.wait_stream()
         lines0 = app.waterfall.lines
         _draw_for(app, 2)
@@ -327,7 +328,7 @@ def run_selftest(app):
     app._buttons_held = set()
     app.handle_event(pygame.event.Event(pygame.JOYBUTTONUP,
                                         {"button": 13}))
-    # START alone adds on release (START+L2/R2 = squelch)
+    # START adds on release (SELECT+START exits instead)
     ok_start = favs.contains(101_100_000, "WFM") \
         and "Added" in app.fav_msg
     app.state = "menu"
@@ -512,8 +513,10 @@ def run_selftest(app):
     print("selftest: decoder -> /tmp/bricksdr-selftest-decoder.png")
 
     # squelch + recording + state + S-meter (no dongle needed):
-    # START+L2/R2 adjusts squelch, MENU records WAV, state.json
-    # round-trips, S-meter maps SNR to S units.
+    # short Y cycles mode, hold Y opens squelch adjustment
+    # (D-pad/L2/R2 threshold, B/Y exits), menu Squelch + Help,
+    # MENU records WAV, state.json round-trips, S-meter maps
+    # SNR to S units.
     import struct as _struct
     import wave as _wave
     from .config import STATE_PATH
@@ -525,15 +528,53 @@ def run_selftest(app):
     app.squelch_idx["NFM"] = 5             # -40 dB default
     real_start = app.start_stream
     app.start_stream = lambda delay=0.4: None
+    # short Y (<600 ms) cycles the mode, does not open squelch
+    app.y_press(now=1000.0)
+    app.y_release(now=1000.2)
+    ok_short_y = MODES[app.mode_idx] == "AM" and not app.squelch_edit
+    app.mode_idx = MODES.index("NFM")
+    # hold Y (>=600 ms) opens squelch adjustment, mode unchanged
+    app.y_press(now=2000.0)
+    app.poll_long_press(now=2000.7)
+    ok_long_y = app.squelch_edit and app.squelch_edit_mode == "NFM" \
+        and MODES[app.mode_idx] == "NFM"
+    app.y_release(now=2000.8)              # release after hold: no cycle
+    ok_long_y = ok_long_y and MODES[app.mode_idx] == "NFM" \
+        and app.squelch_edit
+    app.on_nav(0, 1)                       # D-pad up: -40 -> -35
+    ok_sql_up = app.current_squelch_db() == -35
+    app.on_button(10)                      # L2 in edit: back to -40
+    ok_sql = ok_short_y and ok_long_y and ok_sql_up \
+        and app.current_squelch_db() == -40
+    ui.draw_waterfall(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-squelch-edit.png")
+    app.on_back()                          # B exits squelch adjustment
+    ok_sql = ok_sql and not app.squelch_edit
+    # START+L2/R2 no longer touches squelch: R2 = bandwidth again
+    bw0 = app.bandwidth_idx["NFM"]
     app._buttons_held = {13}
-    app.on_button(13)
-    app.on_button(11)                      # START+R2: -40 -> -35
-    ok_sql_up = app.current_squelch_db() == -35 and app._start_used
-    app.on_button(10)                      # START+L2: back to -40
+    app.on_button(11)
     app._buttons_held = set()
-    app.handle_event(pygame.event.Event(pygame.JOYBUTTONUP,
-                                        {"button": 13}))
-    ok_sql = ok_sql_up and app.current_squelch_db() == -40
+    ok_sql = ok_sql and app.current_squelch_db() == -40 \
+        and app.bandwidth_idx["NFM"] == bw0 + 1
+    app.bandwidth_idx["NFM"] = bw0
+    # menu items: Squelch opens adjustment, Help shows button map
+    kinds = [it["kind"] for it in app.menu_items()]
+    app.state = "menu"
+    app.start_job({"kind": "squelch"})
+    ok_menu_sql = "squelch" in kinds and app.squelch_edit \
+        and app.state == "waterfall"
+    app.y_press()                          # Y exits squelch adjustment
+    ok_menu_sql = ok_menu_sql and not app.squelch_edit
+    app.state = "menu"
+    app.start_job({"kind": "help"})
+    ok_help = "help" in kinds and app.state == "help"
+    ui.draw_help(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-help.png")
+    app.on_back()
+    ok_help = ok_help and app.state == "menu"
+    app.state = "waterfall"
+    ok_sql = ok_sql and ok_menu_sql and ok_help
     # recording: MENU toggles, PCM sink writes a real WAV
     app.recorder = Recorder("/tmp/bricksdr-selftest-recordings")
     app.on_button(12)                      # MENU = record
@@ -569,9 +610,10 @@ def run_selftest(app):
         and saved.get("mode") == "NFM" and saved.get("gain_idx") == 20 \
         and saved.get("squelch_idx", {}).get("NFM") == 5
     del app.start_stream
-    print("selftest: squelch START+L2/R2=%s recording WAV=%s "
+    print("selftest: squelch hold-Y/menu/help=%s recording WAV=%s "
           "S-meter=%s (%s, SNR %.0f dB) state.json=%s "
-          "-> /tmp/bricksdr-selftest-squelch-rec.png"
+          "-> /tmp/bricksdr-selftest-squelch-edit.png "
+          "/tmp/bricksdr-selftest-help.png"
           % (ok_sql, ok_rec, ok_smeter, label, snr or 0, ok_state))
 
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
