@@ -86,6 +86,24 @@ STEPS = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000,
 MODES = ["off", "WFM", "NFM", "AM"]
 
 
+def rtl_block_size(sample_rate):
+    """rtl_sdr output block size (-b), scaled to the sample rate.
+
+    The rtl_sdr default is 16*16384 = 262144 bytes per async
+    callback. At the zoomed 256 kS/s that is one burst every
+    512 ms: the helper then emits ~8 spectrum records at once,
+    the UI drops all but the newest 2 waterfall lines, and the
+    waterfall crawls at ~4 lines/s in 0.5 s jumps (audio also
+    arrives in half-second lumps). ~32 ms blocks keep the stream
+    smooth at every rate: 16 KiB at 256 kS/s, 32 KiB at 512 kS/s,
+    64 KiB at 1.024 MS/s."""
+    if sample_rate >= 1_000_000:
+        return 65536
+    if sample_rate >= 512_000:
+        return 32768
+    return 16384
+
+
 def tool_env():
     """Environment for the rtl_* binaries: libraries from the app lib/."""
     env = dict(os.environ)

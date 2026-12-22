@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from .config import BIN_DIR, tool_env
+from .config import BIN_DIR, rtl_block_size, tool_env
 from .procs import TailReader, kill_tree, spawn
 
 
@@ -182,7 +182,8 @@ class IqHelper:
             spec_r, spec_w = os.pipe()
             os.set_inheritable(spec_w, True)
             rtl_cmd = [os.path.join(BIN_DIR, "rtl_sdr"), "-f", str(freq_hz),
-                       "-s", str(sample_rate), "-g", str(gain_db), "-"]
+                       "-s", str(sample_rate), "-g", str(gain_db),
+                       "-b", str(rtl_block_size(sample_rate)), "-"]
             self.rtl_proc = spawn(
                 rtl_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=tool_env())

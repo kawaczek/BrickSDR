@@ -24,7 +24,8 @@ import time
 import pygame
 
 from .config import (BIN_DIR, FFT_N, SAMPLE_RATE, SAMPLE_RATE_SLOW,
-                     WF_FLOOR_DEFAULT, dongle_usb_speed, tool_env)
+                     WF_FLOOR_DEFAULT, dongle_usb_speed, rtl_block_size,
+                     tool_env)
 from .demod import IqHelper, helper_available
 from .rds import RdsState
 from .procs import TailReader, kill_tree, spawn
@@ -133,6 +134,8 @@ class WaterfallStream:
         self.floor_db = WF_FLOOR_DEFAULT  # waterfall floor above noise
         self.lines = 0
         self.line_seq = 0          # grows with every line (UI spectrum cache)
+        self.queued_seq = 0        # grows when a line is queued for the UI
+                                   # (lets the UI skip unchanged redraws)
         self.fps = 0.0
         self.paused = False
         self._times = []
@@ -242,7 +245,8 @@ class WaterfallStream:
             self.audio_error = ("Missing bricksdr_iq binary — %s audio "
                                 "unavailable, waterfall works." % mode)
         cmd = [os.path.join(BIN_DIR, "rtl_sdr"), "-f", str(freq_hz),
-               "-s", str(sample_rate), "-g", str(gain_db), "-"]
+               "-s", str(sample_rate), "-g", str(gain_db),
+               "-b", str(rtl_block_size(sample_rate)), "-"]
         try:
             self.proc = spawn(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -384,6 +388,7 @@ class WaterfallStream:
                     acc_n += 1
                 if acc_n >= 2:
                     self._pending.append(acc)
+                    self.queued_seq += 1
                     acc = None
                     acc_n = 0
 
@@ -442,6 +447,7 @@ class WaterfallStream:
                 acc_n += 1
             if acc_n >= 2:
                 self._pending.append(acc)
+                self.queued_seq += 1
                 acc = None
                 acc_n = 0
 

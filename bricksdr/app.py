@@ -1213,6 +1213,36 @@ class BrickSDR:
                 if self.state in ("waterfall", "menu"):
                     self.add_current_favorite()
 
+    def _draw_signature(self):
+        """Everything visible on the waterfall/menu/help screens, as a
+        comparable tuple. A full redraw costs ~19-33 ms on the Brick
+        (software blits), so at 20 fps the UI burned ~2/3 of a core
+        repainting identical pixels between waterfall lines and
+        starved the spectrum reader via the GIL. The run loop skips
+        the redraw while the signature is unchanged (plus a 250 ms
+        heartbeat redraw as a safety net for timers/toasts)."""
+        wf = self.waterfall
+        rds = wf.rds
+        return (
+            self.state, wf.queued_seq, self.freq, self.mode_idx,
+            self.gain_idx, self.step_idx,
+            tuple(sorted(self.bandwidth_idx.items())),
+            tuple(sorted(self.squelch_idx.items())),
+            wf.squelch_open,
+            None if wf.channel_db is None else round(wf.channel_db),
+            self.zoom_idx, self.wf_floor_db, self.marker_mode,
+            self.marker_offset, self.paused, self.tuning,
+            self.dongle_txt, wf.error, wf.audio_error,
+            self.audio.status, self.audio.error,
+            self.scanner.active, self.scanner.index,
+            self.recorder.active, int(self.recorder.elapsed),
+            self.fav_msg, time.time() < self.fav_msg_until,
+            self.squelch_edit, self.zoom_edit, self.menu_sel,
+            rds.ps, rds.rt, rds.pi, rds.pty,
+            wf.sample_rate, wf.view_span, round(wf.fps),
+            len(self.favorites.items),
+        )
+
     def draw(self):
         if self.state == "waterfall":
             ui.draw_waterfall(self)
@@ -1240,9 +1270,13 @@ class BrickSDR:
                 pass
         self.start_stream(delay=0.0)
         clock = pygame.time.Clock()
+        last_sig = None
+        last_draw_at = 0.0
         try:
             while self.running:
+                had_event = False
                 for event in pygame.event.get():
+                    had_event = True
                     self.handle_event(event)
                 if self.exit_combo_pressed():
                     self.running = False
@@ -1264,8 +1298,23 @@ class BrickSDR:
                         self.waterfall.poll_error()
                     else:
                         self.audio.poll_error()
+                # 20 Hz input/poll loop, but only repaint when
+                # something visible changed (new waterfall line,
+                # tuning, overlay...) or every 250 ms as a heartbeat.
+                # Streaming screens (decoder/ADS-B/job) always draw.
+                now = time.time()
+                if self.state in ("waterfall", "menu", "help") \
+                        and not had_event:
+                    sig = self._draw_signature()
+                    if sig == last_sig and now - last_draw_at < 0.25:
+                        clock.tick(20)
+                        continue
+                    last_sig = sig
+                else:
+                    last_sig = None
                 self.draw()
-                clock.tick(20)      # waterfall ~6 lines/s, 20 fps is enough
+                last_draw_at = now
+                clock.tick(20)      # waterfall ~8 lines/s, 20 fps is enough
         finally:
             self.cleanup()
             pygame.quit()

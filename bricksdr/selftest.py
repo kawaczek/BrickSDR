@@ -710,6 +710,20 @@ def run_selftest(app):
     app.zoom_edit = False
     app.wf_floor_db = 5.0
     app.waterfall.floor_db = 5.0
+    # stream smoothness: rtl_sdr block size scales with the rate
+    # (~32 ms blocks; the 256 KiB default meant 512 ms bursts at
+    # 256 kS/s, dropped lines, ~4 lines/s), and the draw signature
+    # is stable between lines but changes when a line is queued
+    from .config import rtl_block_size
+    ok_block = rtl_block_size(256_000) == 16384 \
+        and rtl_block_size(512_000) == 32768 \
+        and rtl_block_size(1_024_000) == 65536
+    sig0 = app._draw_signature()
+    ok_sig_stable = app._draw_signature() == sig0
+    app.waterfall.queued_seq += 1
+    ok_sig_line = app._draw_signature() != sig0
+    print("selftest: rtl block/signature: block=%s stable=%s "
+          "line-changes=%s" % (ok_block, ok_sig_stable, ok_sig_line))
     # screenshots: waterfall floor before/after on synthetic noise
     # + a station (floor -6 = noise carpet, +14 = clean background)
     import random as _random
