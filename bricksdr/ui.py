@@ -20,21 +20,50 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      fmt_step)
 
 
+class _CachedFont:
+    """Font with a render cache: the waterfall screen redraws at
+    20 fps and re-rendering ~40 text labels per frame in software
+    was a large slice of the frame time on the Brick."""
+
+    def __init__(self, font):
+        self._font = font
+        self._cache = {}
+
+    def render(self, text, antialias, color, background=None):
+        key = (text, color, background)
+        surf = self._cache.get(key)
+        if surf is None:
+            if len(self._cache) > 384:
+                self._cache.clear()
+            surf = self._font.render(text, antialias, color, background) \
+                if background is not None else \
+                self._font.render(text, antialias, color)
+            self._cache[key] = surf
+        return surf
+
+    def size(self, text):
+        return self._font.size(text)
+
+
+def _font(name, size, bold=False):
+    return _CachedFont(pygame.font.SysFont(name, size, bold=bold))
+
+
 class Fonts:
     def __init__(self):
-        self.title = pygame.font.SysFont("dejavusans", 34, bold=True)
-        self.lg = pygame.font.SysFont("dejavusans", 28, bold=True)
-        self.md = pygame.font.SysFont("dejavusans", 23)
-        self.sm = pygame.font.SysFont("dejavusans", 19)
-        self.mono = pygame.font.SysFont("dejavusansmono", 20)
-        self.mono_sm = pygame.font.SysFont("dejavusansmono", 16)
-        self.digit = pygame.font.SysFont("dejavusansmono", 42, bold=True)
-        self.label = pygame.font.SysFont("dejavusans", 14, bold=True)
-        self.value = pygame.font.SysFont("dejavusans", 21, bold=True)
-        self.value_sm = pygame.font.SysFont("dejavusans", 17, bold=True)
+        self.title = _font("dejavusans", 34, bold=True)
+        self.lg = _font("dejavusans", 28, bold=True)
+        self.md = _font("dejavusans", 23)
+        self.sm = _font("dejavusans", 19)
+        self.mono = _font("dejavusansmono", 20)
+        self.mono_sm = _font("dejavusansmono", 16)
+        self.digit = _font("dejavusansmono", 42, bold=True)
+        self.label = _font("dejavusans", 14, bold=True)
+        self.value = _font("dejavusans", 21, bold=True)
+        self.value_sm = _font("dejavusans", 17, bold=True)
         # footer sizes, largest first: draw_footer picks the largest
         # that fits the screen width, so help text is never cut off
-        self.footer = [pygame.font.SysFont("dejavusansmono", size)
+        self.footer = [_font("dejavusansmono", size)
                        for size in (16, 15, 14, 13)]
 
 
@@ -278,8 +307,14 @@ def _draw_top_panel(app):
         s.blit(t, (app.W - 20 - t.get_width(), 108))
 
 
-def _channel_shading(app, x0, width, y0, y1):
-    """Translucent channel-band rectangle around the center (SDR#)."""
+_shade_cache = {}
+
+
+def _channel_shading(app, x0, width, y0, y1, fill=True):
+    """Channel-band rectangle around the center (SDR#). The
+    translucent fill is cached and only drawn on the spectrum;
+    on the waterfall (352 px tall, full width when zoomed) an
+    alpha blit every frame was expensive, so border lines only."""
     s = app.screen
     wf = app.waterfall
     mode = MODES[app.mode_idx]
@@ -289,9 +324,16 @@ def _channel_shading(app, x0, width, y0, y1):
                 / float(app.view_span_hz()) * width)
     bw_px = max(3, min(width, bw_px))
     cx = x0 + width // 2
-    shade = pygame.Surface((bw_px, y1 - y0), pygame.SRCALPHA)
-    shade.fill(CHAN_FILL)
-    s.blit(shade, (cx - bw_px // 2, y0))
+    if fill:
+        key = (bw_px, y1 - y0)
+        shade = _shade_cache.get(key)
+        if shade is None:
+            if len(_shade_cache) > 16:
+                _shade_cache.clear()
+            shade = pygame.Surface(key, pygame.SRCALPHA)
+            shade.fill(CHAN_FILL)
+            _shade_cache[key] = shade
+        s.blit(shade, (cx - bw_px // 2, y0))
     for xx in (cx - bw_px // 2, cx - bw_px // 2 + bw_px):
         pygame.draw.line(s, ACCENT, (xx, y0), (xx, y1), 1)
 
@@ -359,12 +401,12 @@ def draw_waterfall(app):
         key = (wf.line_seq, width, sy1 - sy0, app.view_span_hz(),
                wf.sample_rate)
         if getattr(app, "_spec_cache_key", None) != key:
-            per = bin_count / float(width)
+            # one point per FFT bin in the crop (<=512, far fewer
+            # zoomed in), x scaled to the panel width
+            n = len(crop)
             pts = []
-            for x in range(width):
-                a = int(start_bin + x * per)
-                b = max(a + 1, int(start_bin + (x + 1) * per))
-                v = max(line[a:b])
+            for i, v in enumerate(crop):
+                x = i * (width - 1) // max(1, n - 1)
                 y = (sy1 - sy0) - (v - lo) / (hi - lo) * (sy1 - sy0)
                 pts.append((x, max(0, min(sy1 - sy0, y))))
             panel = pygame.Surface((width, sy1 - sy0), pygame.SRCALPHA)
@@ -426,7 +468,7 @@ def draw_waterfall(app):
     wy0, wy1 = fy + 32, app.H - 54
     surface = wf.apply_pending(width, wy1 - wy0)
     s.blit(surface, (x0, wy0))
-    _channel_shading(app, x0, width, wy0, wy1)
+    _channel_shading(app, x0, width, wy0, wy1, fill=False)
     pygame.draw.rect(s, BORDER, (x0, wy0, width, wy1 - wy0), 1)
     pygame.draw.line(s, CENTER, (cx, wy0), (cx, wy1), 1)
     if marker_x is not None:
@@ -465,8 +507,8 @@ def draw_waterfall(app):
         draw_zoom_overlay(app)
     draw_toast(app)
     if getattr(app, "zoom_edit", False):
-        draw_footer(app, "Zoom: \u2190 out \u2192 in [B] done "
-                         "[SEL+START] exit")
+        draw_footer(app, "Zoom: \u2190 out \u2192 in \u2191\u2193 floor "
+                         "[B] done [SEL+START] exit")
     elif getattr(app, "squelch_edit", False):
         draw_footer(app, "Squelch: ↑↓ or [L2/R2] threshold "
                          "[B] or [Y] done [SEL+START] exit")
@@ -790,7 +832,7 @@ def draw_zoom_overlay(app):
     pygame.draw.rect(s, ACCENT, box, 3, border_radius=8)
     s.blit(f.lg.render("ZOOM — spectrum window", True, TEXT),
            (box.x + 32, box.y + 22))
-    big = pygame.font.SysFont("dejavusans", 56, bold=True)
+    big = _font("dejavusans", 56, bold=True)
     t = big.render(fmt_span(span), True, ACCENT)
     s.blit(t, (box.x + 32, box.y + 66))
     mode = MODES[app.mode_idx]
@@ -820,7 +862,11 @@ def draw_zoom_overlay(app):
                         [(mx, bar.y - 4), (mx - 10, bar.y - 20),
                          (mx + 10, bar.y - 20)])
     pygame.draw.line(s, ACCENT, (mx, bar.y), (mx, bar.bottom), 3)
-    s.blit(f.sm.render("D-pad left/right — zoom out/in    B — done",
+    s.blit(f.md.render("Waterfall floor: %+.0f dB above noise"
+                       % app.wf_floor_db, True, TEXT),
+           (box.x + 32, box.bottom - 76))
+    s.blit(f.sm.render("D-pad left/right — zoom out/in   "
+                       "up/down — floor (noise)   B — done",
                        True, MUTED), (box.x + 32, box.bottom - 40))
 
 
@@ -839,7 +885,7 @@ def draw_squelch_overlay(app):
     pygame.draw.rect(s, ORANGE, box, 3, border_radius=8)
     s.blit(f.lg.render("SQUELCH — %s" % mode, True, TEXT),
            (box.x + 32, box.y + 22))
-    big = pygame.font.SysFont("dejavusans", 64, bold=True)
+    big = _font("dejavusans", 64, bold=True)
     txt = "OFF" if level is None else "%d dB" % level
     t = big.render(txt, True, ACCENT if level is not None else MUTED)
     s.blit(t, (box.x + 32, box.y + 66))
@@ -885,7 +931,7 @@ HELP_ROWS = [
     ("Y (short)", "mode: spectrum / WFM / NFM / AM"),
     ("Y (hold)", "squelch adjustment — up/down or L2/R2, B/Y done"),
     ("B (short)", "marker on the waterfall / back (never exits)"),
-    ("B (hold)", "spectrum zoom — left/right out/in, B done"),
+    ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
     ("A", "menu: favorites, presets, tools, squelch, help"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),

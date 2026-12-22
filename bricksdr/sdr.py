@@ -24,7 +24,7 @@ import time
 import pygame
 
 from .config import (BIN_DIR, FFT_N, SAMPLE_RATE, SAMPLE_RATE_SLOW,
-                     dongle_usb_speed, tool_env)
+                     WF_FLOOR_DEFAULT, dongle_usb_speed, tool_env)
 from .demod import IqHelper, helper_available
 from .rds import RdsState
 from .procs import TailReader, kill_tree, spawn
@@ -130,6 +130,7 @@ class WaterfallStream:
         self.noise_db = None        # median of the full FFT line (S-meter)
         self.display_noise_db = None  # median of the zoomed crop (UI scale)
         self.view_span = SAMPLE_RATE  # visible window width, Hz (zoom)
+        self.floor_db = WF_FLOOR_DEFAULT  # waterfall floor above noise
         self.lines = 0
         self.line_seq = 0          # grows with every line (UI spectrum cache)
         self.fps = 0.0
@@ -167,6 +168,27 @@ class WaterfallStream:
         self.line_seq += 1          # invalidate the UI spectrum cache
         if self.surface is not None:
             self.surface.fill((5, 5, 20))
+
+    def rescale_history(self, ratio):
+        """Zoom without a stream restart: rescale the existing
+        waterfall rows to the new window (center crop when zooming
+        in, shrink into the center when zooming out) instead of
+        blanking the screen. One C-level scale, no per-pixel loop.
+        The spectrum line stays valid — same stream, new crop."""
+        self.line_seq += 1          # invalidate the UI spectrum cache
+        wf = self.surface
+        if wf is None or ratio <= 0 or abs(ratio - 1.0) < 0.01:
+            return
+        w, h = wf.get_size()
+        if ratio < 1.0:             # zoom in: center crop, stretch
+            cw = max(8, int(w * ratio))
+            crop = wf.subsurface(((w - cw) // 2, 0, cw, h)).copy()
+            wf.blit(pygame.transform.scale(crop, (w, h)), (0, 0))
+        else:                       # zoom out: shrink into center
+            nw = max(8, int(w / ratio))
+            shrunk = pygame.transform.scale(wf.copy(), (nw, h))
+            wf.fill((5, 5, 20))
+            wf.blit(shrunk, ((w - nw) // 2, 0))
 
     def crop_bounds(self):
         """(start_bin, bin_count) of the visible center crop."""
@@ -427,6 +449,10 @@ class WaterfallStream:
         """UI thread: move finished lines onto the waterfall surface.
         pygame is not thread-safe, so the reader never touches the surface."""
         surface = self.ensure_surface(width, height)
+        # Never let a backlog spiral: if the UI fell behind, drop
+        # stale lines and draw only the newest two.
+        while len(self._pending) > 2:
+            self._pending.popleft()
         while self._pending:
             self._push_line(self._pending.popleft())
         return surface
@@ -446,28 +472,37 @@ class WaterfallStream:
         if wf is not None:
             w, _h = wf.get_size()
             wf.scroll(0, 1)
-            lo = self.display_noise_db - 3
-            # auto-range on the visible crop: a weak signal (FM on an
-            # 868 antenna) is visible too; span smoothed so the scale
-            # does not jump every line
-            target = max(24.0, min(48.0,
-                                   max(crop) - self.display_noise_db + 14.0))
+            # Floor/contrast: bins below noise median + floor_db
+            # draw as background — no noise carpet, stations stand
+            # out. Auto-range above the floor, span smoothed so the
+            # scale does not jump every line.
+            lo = self.display_noise_db + self.floor_db
+            target = max(18.0, min(42.0, max(crop) - lo + 10.0))
             self._span += (target - self._span) * 0.15
             span = self._span
-            row = array.array("B", bytes(w * 3))
-            per = bin_count / float(w)
-            for x in range(w):
-                a = int(start_bin + x * per)
-                b = max(a + 1, int(start_bin + (x + 1) * per))
-                v = max(line_db[a:b])
+            # One pixel per FFT bin in the crop (<=512, far fewer
+            # zoomed in), scaled to the surface width in C — the old
+            # per-screen-pixel Python loop cost ~17 ms per line.
+            n = len(crop)
+            row = array.array("B", bytes(n * 3))
+            pal = PALETTE
+            for i, v in enumerate(crop):
+                if v <= lo:
+                    row[i * 3] = 5
+                    row[i * 3 + 1] = 5
+                    row[i * 3 + 2] = 20
+                    continue
                 t = int((v - lo) / span * 255)
-                t = 0 if t < 0 else (255 if t > 255 else t)
-                r, g, bl = PALETTE[t]
-                row[x * 3] = r
-                row[x * 3 + 1] = g
-                row[x * 3 + 2] = bl
-            wf.blit(pygame.image.frombuffer(row.tobytes(), (w, 1), "RGB"),
-                    (0, 0))
+                if t > 255:
+                    t = 255
+                r, g, bl = pal[t]
+                row[i * 3] = r
+                row[i * 3 + 1] = g
+                row[i * 3 + 2] = bl
+            img = pygame.image.frombuffer(row.tobytes(), (n, 1), "RGB")
+            if n != w:
+                img = pygame.transform.scale(img, (w, 1))
+            wf.blit(img, (0, 0))
         self.lines += 1
         now = time.time()
         self._times.append(now)

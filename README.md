@@ -27,7 +27,13 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   out/in (1024/512/256/100/50 kHz). The sample rate follows the window
   down to 256 kS/s, so FFT bins really narrow (2 kHz → 500 Hz); WFM keeps
   the sample rate its channel needs (512 kS/s above 200 kHz bandwidth)
-  and zoom crops the display, so audio and RDS keep working.
+  and zoom crops the display, so audio and RDS keep working. Steps that
+  keep the physical sample rate (256→100→50 kHz crops) are display-only
+  and instant — no stream restart, history rescaled in place.
+- **Waterfall floor** — D-pad up/down in zoom mode sets the floor/contrast
+  in dB above the spectrum noise median (default +5 dB, range −6…+24).
+  Bins below the floor draw as background, so the noise carpet disappears
+  and stations stand out.
 - **Bandwidth (channel width)** on L2/R2: WFM 80–320 kHz, NFM 5–25 kHz,
   AM 3–15 kHz. The FIR channel filter actually uses this width.
 - **Favorite frequencies** (like the Frequency Manager in SDR#) — persistent
@@ -47,7 +53,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
 - **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
-  squelch and zoom are saved to `state.json` and restored at startup.
+  squelch, zoom and waterfall floor are saved to `state.json` and restored at startup.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
@@ -81,7 +87,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | Y (short) | mode: spectrum → WFM → NFM → AM |
 | Y (hold >600 ms) | squelch adjustment: D-pad up/down or L2/R2 threshold, B/Y done |
 | B (short) | marker on the waterfall / back from screens (never closes the app) |
-| B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, B done |
+| B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
 | A | menu: favorites, band presets, tools, squelch, help |
 | START | add current frequency to favorites |
 | MENU | record audio to WAV (press again to stop) |

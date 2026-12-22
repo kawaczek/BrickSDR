@@ -56,6 +56,12 @@ FFT_N = 512                      # FFT-1024 in Python ~46 ms; 512 is ~4x
 ZOOM_SPANS = [1_024_000, 512_000, 256_000, 100_000, 50_000]
 ZOOM_SPANS_SLOW = [512_000, 256_000, 128_000, 100_000, 50_000]
 ZOOM_MIN_RATE = 256_000          # lowest physical sample rate
+# Waterfall floor/contrast: dB above the spectrum noise median.
+# Bins below noise+floor draw as background, so the noise carpet
+# disappears and stations stand out. D-pad up/down in zoom mode.
+WF_FLOOR_DEFAULT = 5.0
+WF_FLOOR_MIN = -6.0
+WF_FLOOR_MAX = 24.0
 
 
 def zoom_spans_for_speed(speed):

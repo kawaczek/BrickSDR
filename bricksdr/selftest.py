@@ -684,6 +684,54 @@ def run_selftest(app):
     ok_marker_clamp = app.marker_offset == 25_000
     app.marker_mode = False
     app.marker_offset = 0
+    # zoom performance: steps that keep the physical sample rate
+    # must NOT restart the stream (256->100->50 kHz are crops);
+    # only a rate change restarts. Floor: up/down in zoom mode.
+    restarts = []
+    app.start_stream = lambda delay=0.4: restarts.append(delay)
+    app.zoom_edit = True
+    app.zoom_idx = 2                       # 256 kHz window
+    app.waterfall.sample_rate = 256_000
+    app.on_nav(1, 0)                       # 100 kHz crop
+    app.on_nav(1, 0)                       # 50 kHz crop
+    ok_zoom_norestart = not restarts and app.view_span_hz() == 50_000
+    app.on_nav(-1, 0)
+    app.on_nav(-1, 0)
+    app.on_nav(-1, 0)                      # 512 kHz: rate change
+    ok_zoom_restart = len(restarts) == 1 \
+        and app.view_span_hz() == 512_000
+    app.wf_floor_db = 5.0
+    app.on_nav(0, 1)                       # up: higher floor
+    app.on_nav(0, 1)
+    ok_floor = app.wf_floor_db == 7.0 \
+        and app.waterfall.floor_db == 7.0
+    app.on_nav(0, -1)
+    ok_floor = ok_floor and app.wf_floor_db == 6.0
+    app.zoom_edit = False
+    app.wf_floor_db = 5.0
+    app.waterfall.floor_db = 5.0
+    # screenshots: waterfall floor before/after on synthetic noise
+    # + a station (floor -6 = noise carpet, +14 = clean background)
+    import random as _random
+    _random.seed(7)
+    app.zoom_idx = 0
+    app.waterfall.sample_rate = 1_024_000
+    app.waterfall.view_span = 1_024_000
+    for floor_db, name in ((-6.0, "floor-before"), (14.0, "floor-after")):
+        app.wf_floor_db = floor_db
+        app.waterfall.floor_db = floor_db
+        app.waterfall.clear_history()
+        ui.draw_waterfall(app)
+        for _ in range(60):
+            line = [-60.0 + _random.random() * 9.0
+                    + (34.0 if abs(i - 300) < 16 else 0.0)
+                    for i in range(512)]
+            app.waterfall._push_line(line)
+        ui.draw_waterfall(app)
+        pygame.image.save(app.screen,
+                          "/tmp/bricksdr-selftest-%s.png" % name)
+    app.wf_floor_db = 5.0
+    app.waterfall.floor_db = 5.0
     # screenshots: zoom overlay at 256 kHz and 50 kHz windows
     import math as _math
     app.zoom_edit = True
@@ -707,12 +755,14 @@ def run_selftest(app):
     del app.start_stream
     print("selftest: zoom hold-B: short-B-marker=%s hold-B=%s "
           "256k=%s 50k=%s out=%s B-done=%s WFM-floor=%s NFM=%s "
-          "slow-USB=%s marker-clamp=%s "
+          "slow-USB=%s marker-clamp=%s crop-norestart=%s "
+          "rate-restart=%s floor=%s "
           "-> /tmp/bricksdr-selftest-zoom-256.png "
           "/tmp/bricksdr-selftest-zoom-50.png"
           % (ok_b_short, ok_b_long, ok_zoom_256, ok_zoom_50,
              ok_zoom_out, ok_zoom_exit, ok_wfm_floor, ok_nfm_rate,
-             ok_slow, ok_marker_clamp))
+             ok_slow, ok_marker_clamp, ok_zoom_norestart,
+             ok_zoom_restart, ok_floor))
 
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)

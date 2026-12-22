@@ -65,7 +65,8 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
                      FREQ_MIN, GAINS, H, MODES, OUT_DIR, RECORDINGS_DIR,
                      SAMPLE_RATE, SAMPLE_RATE_SLOW, SELFTEST,
                      SQUELCH_DEFAULT_IDX, SQUELCH_LEVELS, STATE_PATH,
-                     STEPS, W, ZOOM_MIN_RATE, dongle_status,
+                     STEPS, W, WF_FLOOR_DEFAULT, WF_FLOOR_MAX, WF_FLOOR_MIN,
+                     ZOOM_MIN_RATE, dongle_status,
                      dongle_usb_speed, fmt_squelch, tool_env,
                      zoom_spans_for_speed)
 from .adsb import AdsbDecoder
@@ -130,6 +131,7 @@ class BrickSDR:
         self._start_pending = False   # START held: favorite on release
                                       # (so SELECT+START exits cleanly)
         self.zoom_idx = 0             # spectrum zoom window (hold B)
+        self.wf_floor_db = WF_FLOOR_DEFAULT  # waterfall floor above noise
         self.zoom_edit = False        # hold B: zoom adjustment overlay
         self._b_press_at = None       # B held since (short/long press)
         self._b_long_fired = False    # long press already handled
@@ -187,6 +189,7 @@ class BrickSDR:
 
         os.makedirs(OUT_DIR, exist_ok=True)
         self._restore_state()
+        self.waterfall.floor_db = self.wf_floor_db
 
     def current_bandwidth(self, mode=None):
         mode = mode or MODES[self.mode_idx]
@@ -224,6 +227,11 @@ class BrickSDR:
             self.zoom_idx = max(0, min(4, int(data["zoom_idx"])))
         except (KeyError, TypeError, ValueError):
             pass
+        try:
+            self.wf_floor_db = max(WF_FLOOR_MIN, min(
+                WF_FLOOR_MAX, float(data["wf_floor_db"])))
+        except (KeyError, TypeError, ValueError):
+            pass
         for mode in SQUELCH_DEFAULT_IDX:
             try:
                 self.squelch_idx[mode] = max(
@@ -245,6 +253,7 @@ class BrickSDR:
             "bandwidth_idx": dict(self.bandwidth_idx),
             "squelch_idx": dict(self.squelch_idx),
             "zoom_idx": self.zoom_idx,
+            "wf_floor_db": self.wf_floor_db,
         })
 
     def current_squelch_db(self, mode=None):
@@ -290,21 +299,44 @@ class BrickSDR:
         return min(cap, max(desired, floor))
 
     def adjust_zoom(self, delta):
-        """D-pad in zoom mode: right (+1) zooms in, left (-1) out."""
+        """D-pad in zoom mode: right (+1) zooms in, left (-1) out.
+
+        Only a physical sample-rate change restarts the stream
+        (1024->512->256 kS/s). Steps that keep the rate — 256->100
+        ->50 kHz crops, and every step while WFM holds its rate —
+        are display-only: instant, audio untouched, history
+        rescaled instead of blanked. Restarting rtl_sdr+helper on
+        every D-pad press was what made zoom feel so slow."""
         spans = self.zoom_spans()
         new = max(0, min(len(spans) - 1, self.zoom_idx + delta))
         if new == self.zoom_idx:
             return False
+        old_span = self.view_span_hz()
+        old_rate = self.waterfall.sample_rate
         self.zoom_idx = new
         # marker stays inside the new visible window
         half = self.view_span_hz() // 2
         self.marker_offset = max(-half, min(half, self.marker_offset))
         self.waterfall.view_span = min(self.view_span_hz(),
                                        self.waterfall.sample_rate)
-        self.waterfall.clear_history()
         self.save_state_now()
-        self.retune(delay=0.25)
+        if self.stream_sample_rate() != old_rate and not self.paused:
+            self.waterfall.clear_history()
+            self.retune(delay=0.35)   # debounce merges quick steps
+        else:
+            self.waterfall.rescale_history(
+                self.view_span_hz() / float(old_span))
         return True
+
+    def adjust_wf_floor(self, delta):
+        """D-pad up/down in zoom mode: waterfall floor/contrast,
+        dB above the noise median. Up = higher floor (less noise
+        drawn), down = lower (more noise visible)."""
+        self.wf_floor_db = max(WF_FLOOR_MIN, min(
+            WF_FLOOR_MAX, self.wf_floor_db + delta))
+        self.waterfall.floor_db = self.wf_floor_db
+        self.save_state_now()
+        return self.wf_floor_db
 
     def enter_zoom_edit(self):
         self.zoom_edit = True
@@ -1001,6 +1033,8 @@ class BrickSDR:
         elif self.zoom_edit and self.state == "waterfall":
             if dx:
                 self.adjust_zoom(dx)    # right = in, left = out
+            elif dy:
+                self.adjust_wf_floor(dy)  # up = less noise drawn
         elif self.state == "waterfall" and self.scanner.active:
             # scanner takes priority: left/right (and down/up)
             # previous/next favorite
