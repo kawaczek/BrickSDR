@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — punkt wejścia pakietu: python3 -m bricksdr"""
+"""BrickSDR — package entry point: python3 -m bricksdr"""
 import sys
 
 from .app import BrickSDR

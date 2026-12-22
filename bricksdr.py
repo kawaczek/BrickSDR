@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""BrickSDR — cienki launcher. Cała aplikacja jest w pakiecie bricksdr/
-(config, presets, sdr, demod, decoder433, ui, app, selftest)."""
+"""BrickSDR — thin launcher. The whole app lives in the bricksdr/
+package (config, presets, sdr, demod, decoder433, ui, app, selftest)."""
 import os
 import sys
 

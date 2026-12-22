@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — odbiornik SDR (RTL-SDR / R820T, ok. 24–1766 MHz)
-dla Trimui Brick (Knulli, 1024x768), modularnie jak BrickMesh:
+"""BrickSDR — SDR receiver (RTL-SDR / R820T, approx. 24–1766 MHz)
+for the Trimui Brick (Knulli, 1024x768), modular like BrickMesh:
 
-  config.py      stałe, ścieżki, kolory, zakres tunera
-  presets.py     presety pasm i menu funkcji
-  sdr.py         FFT, paleta, strumień rtl_sdr -> wodospad, CSV rtl_power
-  demod.py       demodulacja audio WFM/NFM/AM (rtl_fm -> ffmpeg -> ALSA)
-  decoder433.py  dekoder 433 MHz (rtl_433)
-  ui.py          rysowanie ekranów pygame
-  app.py         pętla, stany, przyciski, zadania
-  selftest.py    weryfikacja przez SSH (screenshoty, FPS)
+  config.py      constants, paths, colors, tuner range
+  presets.py     band presets and function menu
+  sdr.py         FFT, palette, rtl_sdr stream -> waterfall, rtl_power CSV
+  demod.py       WFM/NFM/AM audio demodulation (rtl_fm -> ffmpeg -> ALSA)
+  decoder433.py  433 MHz decoder (rtl_433)
+  ui.py          pygame screen drawing
+  app.py         loop, states, buttons, jobs
+  selftest.py    verification over SSH (screenshots, FPS)
 """

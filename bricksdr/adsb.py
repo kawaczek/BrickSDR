@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — dekoder ADS-B 1090 MHz (Mode S / DF17).
+"""BrickSDR — ADS-B 1090 MHz decoder (Mode S / DF17).
 
-Źródłem ramek jest rtl_adsb z pakietu rtl-sdr (już w bin/ cegły),
-który wypisuje komunikaty Mode S jako hex. Tu dekodujemy DF17/18:
-callsign (TC 1-4), pozycję CPR even/odd (TC 9-18/20-22) wraz
-z wysokością oraz prędkość/kurs (TC 19). CRC-24 Mode S odrzuca
-fałszywe ramki. Antena strojona na 868 MHz przy 1090 MHz będzie
-słaba — ekran o tym mówi, ale dekoder działa z każdą anteną.
+Frames come from rtl_adsb in the rtl-sdr package (already in the
+Brick's bin/), which prints Mode S messages as hex. Here we decode
+DF17/18: callsign (TC 1-4), CPR even/odd position (TC 9-18/20-22)
+with altitude, and speed/heading (TC 19). Mode S CRC-24 rejects
+false frames. An antenna tuned for 868 MHz will be weak at
+1090 MHz — the screen says so, but the decoder works with any
+antenna.
 
-Czysta logika dekodowania (decode_message / AircraftStore) nie
-importuje pygame i testuje się lokalnie na znanych wektorach.
+The pure decoding logic (decode_message / AircraftStore) does not
+import pygame and is tested locally on known vectors.
 """
 import math
 import os
@@ -24,13 +25,13 @@ from .procs import TailReader, kill_tree, spawn
 _CALLSIGN_CHARS = ("#ABCDEFGHIJKLMNOPQRSTUVWXYZ#####"
                    " ###############0123456789######")
 _HEX_RE = re.compile(r"\b([0-9A-Fa-f]{28})\b")
-# wielomian CRC Mode S: x^24+x^23+x^22+x^21+x^20+x^19+x^18+x^17+
+# Mode S CRC polynomial: x^24+x^23+x^22+x^21+x^20+x^19+x^18+x^17+
 # x^16+x^15+x^14+x^13+x^12+x^10+x^3+1
 _CRC_POLY = 0x1FFF409
 
 
 def _bits(data, start, length):
-    """Bity [start, start+length) z bajtów, MSB first."""
+    """Bits [start, start+length) from bytes, MSB first."""
     val = 0
     for i in range(start, start + length):
         val = (val << 1) | ((data[i // 8] >> (7 - i % 8)) & 1)
@@ -38,7 +39,7 @@ def _bits(data, start, length):
 
 
 def crc24_ok(data):
-    """DF17/18: reszta CRC z całej ramki 112 bitów ma być zerowa."""
+    """DF17/18: the CRC remainder of the whole 112-bit frame must be zero."""
     reg = 0
     for i in range(len(data) * 8):
         reg = (reg << 1) | ((data[i // 8] >> (7 - i % 8)) & 1)
@@ -48,18 +49,18 @@ def crc24_ok(data):
 
 
 def _altitude_ft(field12):
-    """12-bitowe pole wysokości; Q=1 -> krok 25 ft, Q=0 -> Gillham
-    (pomijamy, zwracamy None)."""
+    """12-bit altitude field; Q=1 -> 25 ft steps, Q=0 -> Gillham
+    (skipped, returns None)."""
     if field12 == 0:
         return None
-    if (field12 >> 4) & 1:                      # bit Q
+    if (field12 >> 4) & 1:                      # Q bit
         n = ((field12 >> 5) << 4) | (field12 & 0xF)
         return n * 25 - 1000
     return None
 
 
 def _nl(lat):
-    """Liczba stref długości geograficznej CPR dla szerokości lat."""
+    """Number of CPR longitude zones for latitude lat."""
     if lat == 0:
         return 59
     if abs(lat) == 87:
@@ -72,8 +73,8 @@ def _nl(lat):
 
 
 def cpr_global(even, odd, newest_odd):
-    """Globalne dekodowanie CPR z pary even/odd.
-    even/odd: (lat_cpr, lon_cpr) w zakresie 0..1. Zwraca (lat, lon)."""
+    """Global CPR decoding from an even/odd pair.
+    even/odd: (lat_cpr, lon_cpr) in the range 0..1. Returns (lat, lon)."""
     lat_e, lon_e = even
     lat_o, lon_o = odd
     dlat_e, dlat_o = 360.0 / 60, 360.0 / 59
@@ -99,7 +100,7 @@ def cpr_global(even, odd, newest_odd):
 
 
 def decode_message(hexmsg):
-    """Hex ramki Mode S -> dict albo None (nie DF17/18 / zły CRC)."""
+    """Mode S frame hex -> dict or None (not DF17/18 / bad CRC)."""
     try:
         data = bytes.fromhex(hexmsg.strip().strip("*;"))
     except ValueError:
@@ -152,7 +153,7 @@ def decode_message(hexmsg):
 
 
 class AircraftStore:
-    """Samoloty po ICAO; pozycja z pary CPR even/odd (do 10 s)."""
+    """Aircraft by ICAO; position from a CPR even/odd pair (within 10 s)."""
 
     def __init__(self):
         self.aircraft = {}
@@ -195,7 +196,7 @@ class AircraftStore:
 
 
 class AdsbDecoder:
-    """Proces rtl_adsb -> AircraftStore. start(gain_db) / stop()."""
+    """rtl_adsb process -> AircraftStore. start(gain_db) / stop()."""
 
     def __init__(self):
         self.proc = None
@@ -220,7 +221,7 @@ class AdsbDecoder:
         self.gain_db = gain_db
         self.store = AircraftStore()
         if not self.available():
-            self.error = "Brak binarki rtl_adsb w bin/"
+            self.error = "rtl_adsb binary missing in bin/"
             return False
         cmd = [os.path.join(BIN_DIR, "rtl_adsb"), "-g", str(gain_db)]
         try:
@@ -242,8 +243,8 @@ class AdsbDecoder:
             return self.error
         if self.proc is not None and self.proc.poll() is not None:
             detail = self.tail.text() if self.tail else ""
-            self.error = ("rtl_adsb zakończył się (kod %s) — dongle "
-                          "zajęty albo odpięty.%s"
+            self.error = ("rtl_adsb exited (code %s) — dongle in use "
+                          "or unplugged.%s"
                           % (self.proc.returncode,
                              (" " + detail) if detail else ""))
         return self.error

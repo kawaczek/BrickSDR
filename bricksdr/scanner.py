@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — skaner ulubionych częstotliwości.
+"""BrickSDR — favorites frequency scanner.
 
-Przeskakuje po ulubionych (jak skaner w SDR#): pusta częstotliwość
-jest pomijana szybko (1,5 s), a gdy w środku pasma pojawi się sygnał
-(SNR widma powyżej progu), zostaje dłużej (6 s), żeby dało się
-posłuchać — potem jedzie dalej, więc stacje FM nie blokują skanu
-na zawsze. D-pad lewo/prawo = ręcznie poprzednia/następna,
-B = zatrzymaj na bieżącej, A = menu. Czysta logika bez pygame;
-czas i SNR podaje app.py, więc testuje się lokalnie.
+Hops through Favorites (like the scanner in SDR#): an empty frequency
+is skipped quickly (1.5 s), and when a signal appears at band center
+(spectrum SNR above the threshold) it stays longer (6 s) so you can
+listen — then moves on, so FM stations do not block the scan forever.
+D-pad left/right = manually previous/next,
+B = stop on the current one, A = menu. Pure logic without pygame;
+app.py supplies time and SNR, so it can be tested locally.
 """
 
-DWELL_EMPTY = 1.5       # s bez sygnału -> następna
-DWELL_SIGNAL = 6.0      # s z sygnałem -> posłuchaj i dalej
-SNR_THRESHOLD = 10.0    # dB nad medianą szumu w środku pasma
+DWELL_EMPTY = 1.5       # s without signal -> next
+DWELL_SIGNAL = 6.0      # s with signal -> listen, then move on
+SNR_THRESHOLD = 10.0    # dB above the noise median at band center
 
 
 class FavoriteScanner:
@@ -25,8 +25,8 @@ class FavoriteScanner:
         self.last_snr = None
 
     def start(self, items, now, start_index=0):
-        """items: pozycje menu ulubionych (dict z freq/mode/...).
-        Zwraca bieżącą pozycję albo None, gdy lista pusta."""
+        """items: Favorites menu entries (dict with freq/mode/...).
+        Returns the current entry, or None if the list is empty."""
         self.items = list(items)
         if not self.items:
             self.active = False
@@ -68,8 +68,8 @@ class FavoriteScanner:
         return max(0.0, self.dwell_limit() - (now - self.hop_at))
 
     def poll(self, now, snr_db=None):
-        """Wywołuj w pętli UI. Zwraca nową pozycję, gdy czas przeskoczyć
-        na następną ulubioną, inaczej None."""
+        """Call in the UI loop. Returns a new entry when it is time to
+        hop to the next favorite, otherwise None."""
         if not self.active or len(self.items) < 2:
             if snr_db is not None:
                 self.last_snr = snr_db
@@ -89,7 +89,7 @@ class FavoriteScanner:
         if not self.active or item is None:
             return ""
         name = item.get("title", "").lstrip("★ ").strip()
-        sig = "sygnał" if self.signal_seen else "cisza"
-        return "SKANER %d/%d  %s  ·  %s  ·  następna za %.0f s" % (
+        sig = "signal" if self.signal_seen else "silence"
+        return "SCANNER %d/%d  %s  ·  %s  ·  next in %.0f s" % (
             self.index + 1, len(self.items), name, sig,
             max(1.0, self.remaining(now)))

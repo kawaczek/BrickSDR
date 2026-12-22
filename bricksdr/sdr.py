@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — warstwa SDR: paleta wodospadu i jeden strumień IQ.
+"""BrickSDR — SDR layer: waterfall palette and a single IQ stream.
 
-Droga główna: rtl_sdr -> helper C (demod.IqHelper), który z tych
-samych próbek liczy FFT-512 wodospadu i demoduluje audio WFM/NFM/AM
-z filtrem kanałowym o regulowanej szerokości. Python odbiera tylko
-gotowe linie widma co 60 ms (peak-hold z 2 -> ok. 8 linii/s), więc
-nie dusi GIL-a jak dawny czytnik FFT w Pythonie. Ten dawny czytnik
-zostaje jako fallback, gdyby binarki helpera zabrakło (wtedy audio
-niedostępne, ale wodospad działa). Powierzchnię pygame dotyka
-wyłącznie wątek UI (apply_pending).
+Main path: rtl_sdr -> C helper (demod.IqHelper), which uses the
+same samples to compute the waterfall FFT-512 and demodulate
+WFM/NFM/AM audio with a channel filter of adjustable width. Python
+only receives finished spectrum lines every 60 ms (peak-hold of 2 ->
+about 8 lines/s), so it does not choke the GIL like the old FFT
+reader in Python. That old reader remains as a fallback in case the
+helper binary is missing (then audio is unavailable, but the
+waterfall works). Only the UI thread touches the pygame surface
+(apply_pending).
 """
 import array
 import collections
@@ -28,7 +29,7 @@ from .demod import IqHelper, helper_available
 from .rds import RdsState
 from .procs import TailReader, kill_tree, spawn
 
-# ---------- FFT iteracyjna, tablice prekomputowane ----------
+# ---------- iterative FFT, precomputed tables ----------
 _FFT_REV = []
 _FFT_TW = []
 
@@ -53,7 +54,7 @@ _WINDOW = [0.5 - 0.5 * math.cos(2 * math.pi * i / (FFT_N - 1))
 
 
 def fft_mag_db(iq_bytes):
-    """IQ uint8 (I,Q,...) -> lista dB po FFT, fftshift, długość FFT_N."""
+    """IQ uint8 (I,Q,...) -> list of dB values after FFT, fftshift, length FFT_N."""
     n = FFT_N
     a = [0j] * n
     rev = _FFT_REV
@@ -82,8 +83,8 @@ def fft_mag_db(iq_bytes):
     return out
 
 
-# paleta wodospadu jak w SDR#: granat -> niebieski -> cyjan -> zielony
-# -> żółty -> pomarańczowy -> czerwony
+# waterfall palette like SDR#: navy -> blue -> cyan -> green
+# -> yellow -> orange -> red
 def _build_palette():
     stops = [(0.0, (0, 0, 24)), (0.18, (0, 0, 110)), (0.35, (0, 70, 200)),
              (0.5, (0, 190, 220)), (0.65, (0, 210, 90)),
@@ -106,19 +107,19 @@ PALETTE = _build_palette()
 
 
 class WaterfallStream:
-    """Strumień rtl_sdr -> linie wodospadu na powierzchni pygame.
+    """rtl_sdr stream -> waterfall lines on a pygame surface.
 
-    Atrybuty publiczne: surface, spec_line (ostatnia linia dB), noise_db,
-    lines (licznik), fps (linie/s), paused.
+    Public attributes: surface, spec_line (latest dB line), noise_db,
+    lines (counter), fps (lines/s), paused.
     """
 
     def __init__(self):
-        self.proc = None            # rtl_sdr (fallback) albo alias helpera
+        self.proc = None            # rtl_sdr (fallback) or helper alias
         self.helper = IqHelper()
-        self.mode = "brak"
+        self.mode = "off"
         self.bandwidth = 0
         self.audio_error = ""
-        self.audio_peak = 0         # szczyt PCM z ostatniego rekordu widma
+        self.audio_peak = 0         # PCM peak from the latest spectrum record
         self.audio_peak_max = 0
         self.thread = None
         self.stop_event = threading.Event()
@@ -126,7 +127,7 @@ class WaterfallStream:
         self.spec_line = None
         self.noise_db = None
         self.lines = 0
-        self.line_seq = 0          # rośnie z każdą linią (cache widma UI)
+        self.line_seq = 0          # grows with every line (UI spectrum cache)
         self.fps = 0.0
         self.paused = False
         self._times = []
@@ -137,8 +138,8 @@ class WaterfallStream:
         self._span = 42.0
         self.sample_rate = SAMPLE_RATE
         self.freq = 0
-        self._pending = collections.deque(maxlen=6)   # linie dla wątku UI
-        self.rds = RdsState()       # PS/RT z rekordów BRD1 helpera
+        self._pending = collections.deque(maxlen=6)   # lines for the UI thread
+        self.rds = RdsState()       # PS/RT from the helper's BRD1 records
 
     def ensure_surface(self, width, height):
         if self.surface is None or self.surface.get_size() != (width, height):
@@ -149,7 +150,7 @@ class WaterfallStream:
                 self.surface.blit(old, (0, 0))
         return self.surface
 
-    def start(self, freq_hz, gain_db, mode="brak", bandwidth_hz=200000,
+    def start(self, freq_hz, gain_db, mode="off", bandwidth_hz=200000,
               sample_rate=None):
         self.stop()
         if sample_rate is None:
@@ -181,10 +182,10 @@ class WaterfallStream:
             self.thread.start()
             return True
 
-        # Fallback bez helpera: wodospad FFT w Pythonie, bez audio.
-        if mode != "brak":
-            self.audio_error = ("Brak binarki bricksdr_iq — dźwięk %s "
-                                "niedostępny, wodospad działa." % mode)
+        # Fallback without the helper: Python FFT waterfall, no audio.
+        if mode != "off":
+            self.audio_error = ("Missing bricksdr_iq binary — %s audio "
+                                "unavailable, waterfall works." % mode)
         cmd = [os.path.join(BIN_DIR, "rtl_sdr"), "-f", str(freq_hz),
                "-s", str(sample_rate), "-g", str(gain_db), "-"]
         try:
@@ -192,7 +193,7 @@ class WaterfallStream:
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=tool_env())
         except OSError as e:
-            self.error = "Nie udało się uruchomić rtl_sdr: %s" % e
+            self.error = "Failed to start rtl_sdr: %s" % e
             return False
         self.stderr_tail = TailReader(self.proc.stderr)
         self.thread = threading.Thread(target=self._reader, daemon=True)
@@ -200,12 +201,12 @@ class WaterfallStream:
         return True
 
     def stop(self):
-        """Wołane z wątku roboczego aplikacji, nie z pętli UI."""
+        """Called from the application's worker thread, not the UI loop."""
         self.stop_event.set()
         self.helper.stop()
         proc, self.proc = self.proc, None
-        # w trybie helpera rtl_sdr ubił już helper.stop(); kill_tree
-        # na zebranym procesie jest bezpiecznym no-opem (reap)
+        # in helper mode rtl_sdr was already killed by helper.stop(); kill_tree
+        # on the reaped process is a safe no-op (reap)
         kill_tree(proc)
         if self.thread is not None and self.thread.is_alive():
             self.thread.join(timeout=0.3)
@@ -213,8 +214,8 @@ class WaterfallStream:
         self._pending.clear()
 
     def poll_error(self):
-        """Wykryj martwy/zablokowany strumień; czytelny błąd dla UI.
-        Śmierć aplay nie jest fatalna: audio_error, wodospad działa."""
+        """Detect a dead/stalled stream; readable error for the UI.
+        aplay dying is not fatal: audio_error, the waterfall keeps working."""
         if self.helper.helper_proc is not None or self.helper.error:
             self.helper.poll_error()
             if self.helper.audio_error:
@@ -227,28 +228,28 @@ class WaterfallStream:
         now = time.time()
         if rc is not None:
             detail = self.stderr_tail.text() if self.stderr_tail else ""
-            self.error = ("rtl_sdr zakończył się (kod %s). Dongle może być "
-                          "zajęty przez inny proces albo odpięty.%s"
+            self.error = ("rtl_sdr exited (code %s). The dongle may be "
+                          "busy with another process or unplugged.%s"
                           % (rc, (" " + detail) if detail else ""))
-            self.proc = None            # poll() już zebrał status (reap)
+            self.proc = None            # poll() already reaped the status
         elif self.started_at and now - self.started_at > 4 and \
                 self.last_line_at < self.started_at:
             detail = self.stderr_tail.text() if self.stderr_tail else ""
             speed = dongle_usb_speed()
             hint = ""
             if speed is not None and speed < 480:
-                hint = (" USB tylko %d Mb/s (full-speed, ma być 480) — "
-                        "przepnij dongle, luźne złącze." % speed)
-            self.error = ("Brak próbek z rtl_sdr od %d s — dongle może być "
-                          "zajęty przez inny proces.%s%s"
+                hint = (" USB only %d Mb/s (full-speed, should be 480) — "
+                        "replug the dongle, loose connector." % speed)
+            self.error = ("No samples from rtl_sdr for %d s — the dongle may be "
+                          "busy with another process.%s%s"
                           % (int(now - self.started_at), hint,
                              (" " + detail) if detail else ""))
         return self.error
 
     def _spec_reader(self):
-        """Rekordy z helpera C pipe'em widma: BSP1 (widmo FFT-512 +
-        szczyt PCM) oraz BRD1 (RDS: PS/RT/PI). Peak-hold z 2 rekordów
-        widma -> ok. 8 linii/s jak wcześniej."""
+        """Records from the C helper over the spectrum pipe: BSP1 (FFT-512
+        spectrum + PCM peak) and BRD1 (RDS: PS/RT/PI). Peak-hold of 2
+        spectrum records -> about 8 lines/s as before."""
         fd = self.helper.spec_r
         if fd is None:
             return
@@ -284,12 +285,12 @@ class WaterfallStream:
                     self.rds.feed(payload)
                     continue
                 if magic != b"BSP1":
-                    # resynchronizacja po ewentualnym śmieciu w pipe:
-                    # skocz do najbliższego znanego rekordu
+                    # resync after any garbage in the pipe:
+                    # jump to the nearest known record
                     idxs = [i for i in (buf.find(b"BSP1", 1),
                                         buf.find(b"BRD1", 1)) if i > 0]
                     if not idxs:
-                        del buf[:-3]    # zostaw możliwy początek magii
+                        del buf[:-3]    # keep a possible start of the magic
                         break
                     del buf[:min(idxs)]
                     continue
@@ -323,8 +324,9 @@ class WaterfallStream:
                     acc_n = 0
 
     def _reader(self):
-        """Czytnik taktowany zegarem: FFT co 60 ms, reszta próbek
-        wyrzucana. Bez tego FFT mieliła w kółko i dusiła UI (GIL)."""
+        """Clock-paced reader: FFT every 60 ms, the rest of the samples
+        discarded. Without this the FFT churned nonstop and choked
+        the UI (GIL)."""
         proc = self.proc
         fd = proc.stdout.fileno()
         block = FFT_N * 2
@@ -347,15 +349,15 @@ class WaterfallStream:
                     if not self.stop_event.is_set() and not self.error:
                         detail = self.stderr_tail.text() \
                             if self.stderr_tail else ""
-                        self.error = ("Strumień rtl_sdr urwany — dongle "
-                                      "zajęty albo odpięty.%s"
+                        self.error = ("rtl_sdr stream broken — dongle "
+                                      "busy or unplugged.%s"
                                       % ((" " + detail) if detail else ""))
                     break
                 if len(data) >= block:
                     buf = bytearray(data[-block * 2:])
                 else:
                     buf += data
-                    if len(buf) > 262144:   # trzymaj tylko świeży ogon
+                    if len(buf) > 262144:   # keep only the fresh tail
                         del buf[:-65536]
             now = time.time()
             if now < next_fft or len(buf) < block:
@@ -380,8 +382,8 @@ class WaterfallStream:
                 acc_n = 0
 
     def apply_pending(self, width, height):
-        """Wątek UI: przenieś gotowe linie na powierzchnię wodospadu.
-        pygame nie jest thread-safe, więc czytnik powierzchni nie dotyka."""
+        """UI thread: move finished lines onto the waterfall surface.
+        pygame is not thread-safe, so the reader never touches the surface."""
         surface = self.ensure_surface(width, height)
         while self._pending:
             self._push_line(self._pending.popleft())
@@ -393,14 +395,14 @@ class WaterfallStream:
         self.noise_db = ordered[len(ordered) // 2]
         self.line_seq += 1
         self.last_line_at = time.time()
-        self.error = ""      # linie lecą = strumień żyje
+        self.error = ""      # lines are flowing = stream is alive
         wf = self.surface
         if wf is not None:
             w, _h = wf.get_size()
             wf.scroll(0, 1)
             lo = self.noise_db - 3
-            # auto-range: słaby sygnał (FM na antenie 868) też widać;
-            # span wygładzany, żeby skala nie skakała co linię
+            # auto-range: a weak signal (FM on an 868 antenna) is visible too;
+            # span smoothed so the scale does not jump every line
             target = max(24.0, min(48.0, max(line_db) - self.noise_db + 14.0))
             self._span += (target - self._span) * 0.15
             span = self._span
@@ -426,8 +428,8 @@ class WaterfallStream:
             self.fps = (len(self._times) - 1) / (self._times[-1] - self._times[0])
 
 def parse_rtl_power_csv(path):
-    """CSV rtl_power -> (freqs_mhz, peak_db, noise_db) albo None.
-    Peak-hold po binach — ruch pakietowy nie ginie w średniej."""
+    """rtl_power CSV -> (freqs_mhz, peak_db, noise_db) or None.
+    Peak-hold across bins — packet traffic does not get lost in the average."""
     bins = {}
     try:
         with open(path) as f:

@@ -1,75 +1,75 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — presety pasm i pozycje menu funkcji dodatkowych.
+"""BrickSDR — band presets and extra tool menu entries.
 
-Presety to skróty, nie ograniczenie: strojenie D-padem działa na cały
-zakres tunera. Dodanie pasma = jeden wpis w PRESETS. Menu przewija
-listę (7 pozycji na ekran + pasek przewijania), więc długa lista
-presetów nie jest problemem.
+Presets are shortcuts, not a limit: D-pad tuning covers the whole
+tuner range. Adding a band = one entry in PRESETS. The menu scrolls
+the list (7 entries per screen + a scrollbar), so a long preset
+list is not a problem.
 """
 from .config import fmt_bandwidth, fmt_freq
 
-# (nazwa, freq_hz, tryb, pasmo kanału Hz albo None,
-#  indeks gainu albo None, opis)
+# (name, freq_hz, mode, channel bandwidth Hz or None,
+#  gain index or None, description)
 PRESETS = [
-    ("CB kanał 20 AM", 27_205_000, "AM", 10_000, None,
-     "krawędź zakresu R820T, potrzebna długa antena CB"),
-    ("Radio FM WFM", 98_000_000, "WFM", 200_000, None,
-     "88–108 MHz, wodospad + dźwięk + RDS"),
-    ("Lotnictwo awaryjna AM", 121_500_000, "AM", 10_000, None,
-     "121,500 MHz — częstotliwość awaryjna"),
-    ("Lotnictwo AM", 124_000_000, "AM", 10_000, None,
-     "118–137 MHz, wodospad + dźwięk AM"),
-    ("NOAA satelity WFM", 137_620_000, "WFM", 80_000, None,
-     "137,620 MHz — satelity pogodowe NOAA"),
-    ("2 m wywoławcza NFM", 145_500_000, "NFM", 12_500, None,
-     "145,500 MHz — wywoławcza FM pasma 2 m"),
-    ("Kolej NFM", 150_575_000, "NFM", 12_500, None,
-     "ok. 150 MHz — kolej, bez gwarancji trafienia w kanał"),
-    ("70 cm wywoławcza NFM", 433_500_000, "NFM", 12_500, None,
-     "433,500 MHz — wywoławcza FM pasma 70 cm"),
-    ("433,92 piloty", 433_920_000, "brak", None, None,
-     "piloty i czujniki, dekoder w FUNKCJACH"),
-    ("PMR446 kanał 1 NFM", 446_006_250, "NFM", 12_500, None,
-     "446,00625 MHz — PMR kanał 1"),
-    ("PMR446 środek NFM", 446_093_750, "NFM", 12_500, None,
-     "446,09375 MHz — PMR kanał 8, środek pasma"),
-    ("Pasmo 868", 868_300_000, "brak", None, None,
+    ("CB channel 20 AM", 27_205_000, "AM", 10_000, None,
+     "edge of the R820T range, needs a long CB antenna"),
+    ("FM Radio WFM", 98_000_000, "WFM", 200_000, None,
+     "88–108 MHz, waterfall + audio + RDS"),
+    ("Aviation emergency AM", 121_500_000, "AM", 10_000, None,
+     "121.500 MHz — emergency frequency"),
+    ("Aviation AM", 124_000_000, "AM", 10_000, None,
+     "118–137 MHz, waterfall + AM audio"),
+    ("NOAA satellites WFM", 137_620_000, "WFM", 80_000, None,
+     "137.620 MHz — NOAA weather satellites"),
+    ("2 m calling NFM", 145_500_000, "NFM", 12_500, None,
+     "145.500 MHz — 2 m band FM calling frequency"),
+    ("Railway NFM", 150_575_000, "NFM", 12_500, None,
+     "around 150 MHz — railway, no guarantee of hitting a channel"),
+    ("70 cm calling NFM", 433_500_000, "NFM", 12_500, None,
+     "433.500 MHz — 70 cm band FM calling frequency"),
+    ("433.92 remotes", 433_920_000, "off", None, None,
+     "remotes and sensors, decoder in Tools"),
+    ("PMR446 channel 1 NFM", 446_006_250, "NFM", 12_500, None,
+     "446.00625 MHz — PMR channel 1"),
+    ("PMR446 center NFM", 446_093_750, "NFM", 12_500, None,
+     "446.09375 MHz — PMR channel 8, band center"),
+    ("868 band", 868_300_000, "off", None, None,
      "868–870 MHz ISM"),
-    ("MeshCore 869,618", 869_618_000, "brak", None, 22,
-     "nasza sieć LoRa"),
-    ("ADS-B 1090 widmo", 1_090_000_000, "brak", None, None,
-     "samoloty 1090 MHz, dekoder w FUNKCJACH"),
+    ("MeshCore 869.618", 869_618_000, "off", None, 22,
+     "our LoRa network"),
+    ("ADS-B 1090 spectrum", 1_090_000_000, "off", None, None,
+     "aircraft 1090 MHz, decoder in Tools"),
 ]
 
-# funkcje dodatkowe w menu (po presetach)
+# extra tools in the menu (after the presets)
 MENU_FUNCS = [
-    {"id": "skaner", "title": "Skaner ulubionych",
-     "desc": "przeskakuje po ulubionych; cisza 1,5 s, sygnał 6 s; "
-             "←→ ręcznie, B stop", "kind": "scanner"},
-    {"id": "dekoder433", "title": "Dekoder 433 MHz",
-     "desc": "rtl_433 na żywo — czujniki, piloty, gniazdka, TPMS",
+    {"id": "scanner", "title": "Favorites scanner",
+     "desc": "hops through Favorites; 1.5 s silence, 6 s signal; "
+             "←→ manual, B stop", "kind": "scanner"},
+    {"id": "decoder433", "title": "433 MHz decoder",
+     "desc": "rtl_433 live — sensors, remotes, smart plugs, TPMS",
      "kind": "decoder"},
-    {"id": "adsb", "title": "Dekoder ADS-B 1090 MHz",
-     "desc": "samoloty Mode S: callsign, wysokość, prędkość, pozycja",
+    {"id": "adsb", "title": "ADS-B decoder 1090 MHz",
+     "desc": "Mode S aircraft: callsign, altitude, speed, position",
      "kind": "adsb"},
-    {"id": "meshcore", "title": "Skan MeshCore 869,3–869,9",
-     "desc": "rtl_power 60 s, widmo peak-hold", "kind": "scan",
+    {"id": "meshcore", "title": "MeshCore scan 869.3–869.9",
+     "desc": "rtl_power 60 s, peak-hold spectrum", "kind": "scan",
      "args": ["-f", "869.3M:869.9M:1k", "-g", "40", "-i", "5", "-e", "60"],
      "duration": 60, "marker_mhz": 869.618},
-    {"id": "skan868", "title": "Skan 860–880 MHz",
-     "desc": "rtl_power 60 s — całe pasmo 868", "kind": "scan",
+    {"id": "scan868", "title": "Scan 860–880 MHz",
+     "desc": "rtl_power 60 s — the whole 868 band", "kind": "scan",
      "args": ["-f", "860M:880M:10k", "-g", "40", "-i", "5", "-e", "60"],
      "duration": 60, "marker_mhz": 869.618},
-    {"id": "skan433", "title": "Skan 430–440 MHz",
-     "desc": "rtl_power 60 s — piloty, czujniki, LPD", "kind": "scan",
+    {"id": "scan433", "title": "Scan 430–440 MHz",
+     "desc": "rtl_power 60 s — remotes, sensors, LPD", "kind": "scan",
      "args": ["-f", "430M:440M:5k", "-g", "40", "-i", "5", "-e", "60"],
      "duration": 60, "marker_mhz": 433.92},
-    {"id": "fm", "title": "Skan FM 88–108 MHz",
-     "desc": "rtl_power 30 s — radio UKF", "kind": "scan",
+    {"id": "fm", "title": "FM scan 88–108 MHz",
+     "desc": "rtl_power 30 s — FM radio", "kind": "scan",
      "args": ["-f", "88M:108M:100k", "-g", "40", "-i", "3", "-e", "30"],
      "duration": 30, "marker_mhz": None},
-    {"id": "test", "title": "Test dongla",
-     "desc": "rtl_test -t — czy RTL-SDR żyje", "kind": "test"},
+    {"id": "test", "title": "Dongle test",
+     "desc": "rtl_test -t — is the RTL-SDR alive", "kind": "test"},
 ]
 
 
@@ -78,7 +78,7 @@ def preset_items():
     for name, freq, mode, bandwidth, gain_idx, desc in PRESETS:
         full_desc = "%s — %s" % (fmt_freq(freq), desc)
         if bandwidth:
-            full_desc += " · pasmo %s" % fmt_bandwidth(bandwidth)
+            full_desc += " · bandwidth %s" % fmt_bandwidth(bandwidth)
         items.append({"title": name, "desc": full_desc,
                       "kind": "preset", "freq": freq, "mode": mode,
                       "bandwidth": bandwidth, "gain_idx": gain_idx})
@@ -90,5 +90,5 @@ def func_items():
 
 
 def menu_items():
-    """Presety + funkcje (bez ulubionych — te dokłada app.py)."""
+    """Presets + tools (without Favorites — app.py adds those)."""
     return preset_items() + func_items()

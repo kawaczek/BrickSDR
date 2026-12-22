@@ -1,78 +1,83 @@
 # BrickSDR
 
-Prawdziwy odbiornik SDR na **Trimui Brick** (Knulli / PortMaster) z donglem
-**RTL-SDR** (RTL2832U + tuner R820T, zakres ok. 24–1766 MHz). Interfejs
-w stylu SDR# (SDRSharp), obsługa wyłącznie D-padem i przyciskami konsoli,
-ekran 1024×768. Aplikacja jest modularna — pakiet Pythona `bricksdr/`
-plus mały helper w C do demodulacji.
+A real SDR receiver for the **Trimui Brick** (Knulli / PortMaster) with an
+**RTL-SDR** dongle (RTL2832U + R820T tuner, roughly 24–1766 MHz). The
+interface is styled after SDR# (SDRSharp), controlled entirely with the
+console's D-pad and buttons on a 1024×768 screen. The app is modular — a
+Python package `bricksdr/` plus a small C helper for demodulation.
 
-![Ekran wodospadu](docs/ekran-wodospad.png)
-![RDS na stacji FM](docs/ekran-rds.png)
+![Waterfall screen](docs/screen-waterfall.png)
+![RDS on an FM station](docs/screen-rds.png)
 
-## Funkcje
+## Features
 
-- **Wodospad na żywo + dźwięk jednocześnie** — jeden strumień IQ:
-  `rtl_sdr -> bricksdr_iq (helper C) -> aplay`, a rekordy FFT-512 wracają
-  osobnym pipe'em do Pythona. Demodulacja **WFM / NFM / AM**, ok. 7–9 linii
-  wodospadu na sekundę.
-- **Interfejs jak SDR#** — duże cyfry częstotliwości w okienkach, przyciski
-  trybów WIDMO/WFM/NFM/AM, widmo z siatką i wypełnieniem, prostokąt pasma
-  kanału, wodospad w klasycznej palecie.
-- **Podkreślona cyfra** — lewo/prawo przesuwa podkreślenie po cyfrach
-  wyświetlacza, góra/dół zmienia wartość podkreślonej cyfry (krok od 1 Hz
-  do 100 MHz, z przeniesieniem). Przytrzymanie D-pada stroi płynnie.
-- **Marker** — B włącza pomarańczową kreskę na wodospadzie, D-pad przesuwa
-  ją na stację, ponowne B daje ją na środek.
-- **Bandwidth (pasmo kanału)** na L2/R2: WFM 80–320 kHz, NFM 5–25 kHz,
-  AM 3–15 kHz. Filtr kanałowy FIR faktycznie używa tej szerokości.
-- **Ulubione częstotliwości** (jak Frequency Manager w SDR#) — trwały zapis
-  `ulubione.json` (nazwa, częstotliwość, tryb, pasmo, gain), sekcja
-  ★ ULUBIONE w menu, START na wodospadzie dodaje bieżącą, X w menu usuwa.
-- **RDS** — dekoder w helperze C (pętla Costasa na podnośnej 57 kHz,
-  synchronizacja bloków, grupy 0A/0B i 2A/2B): nazwa stacji (PS), PI, PTY
-  i RadioText pod cyframi częstotliwości. Wymaga pasma kanału ≥ 160 kHz.
-- **Skaner ulubionych** — przeskakuje po ulubionych: cisza 1,5 s, sygnał
-  6 s na wpis, D-pad lewo/prawo ręcznie, B zatrzymuje na bieżącej.
-- **Dekoder ADS-B 1090 MHz** — ramki Mode S z `rtl_adsb`, CRC-24, lista
-  samolotów: callsign, wysokość, prędkość/kurs, pozycja CPR. Antena 868 MHz
-  przy 1090 MHz jest słaba — do ADS-B przyda się antena na 1090.
-- **Dekoder 433 MHz** — `rtl_433` na żywo: czujniki pogody, piloty,
-  gniazdka, TPMS (191 protokołów), ramki jako czytelna lista.
-- **Presety pasm** w menu: CB kanał 20 AM 27,205 (krawędź zakresu R820T —
-  ciekawostka, potrzebna długa antena CB), Radio FM, lotnictwo 121,500
-  i 124,000 AM, NOAA 137,620, 2 m wywoławcza 145,500, kolej ok. 150 MHz,
-  70 cm wywoławcza 433,500, 433,92 piloty, PMR446 kanał 1 i środek pasma,
-  pasmo 868, MeshCore 869,618, ADS-B 1090.
-- Skany `rtl_power` (860–880, 430–440, FM 88–108) z wykresem widma,
-  test dongla, wykrywanie prędkości USB (przy 12 Mb/s zamiast 480
-  komunikat o przepięciu dongla i automatycznie niższy sample rate).
-  Nic nie znika samo z ekranu — każdy ekran czeka na przycisk.
+- **Live waterfall + audio at the same time** — one IQ stream:
+  `rtl_sdr -> bricksdr_iq (C helper) -> aplay`, with FFT-512 records coming
+  back to Python over a separate pipe. **WFM / NFM / AM** demodulation,
+  about 7–9 waterfall lines per second.
+- **SDR#-style interface** — large frequency digits in boxes, mode buttons
+  SPECTRUM/WFM/NFM/AM, spectrum with grid and fill, channel bandwidth
+  rectangle, waterfall in the classic palette.
+- **Highlighted digit** — left/right moves the highlight across the display
+  digits, up/down changes the highlighted digit's value (step from 1 Hz to
+  100 MHz, with carry). Holding the D-pad tunes smoothly.
+- **Marker** — B turns on an orange line on the waterfall, the D-pad moves
+  it onto a station, pressing B again centers it.
+- **Bandwidth (channel width)** on L2/R2: WFM 80–320 kHz, NFM 5–25 kHz,
+  AM 3–15 kHz. The FIR channel filter actually uses this width.
+- **Favorite frequencies** (like the Frequency Manager in SDR#) — persistent
+  `favorites.json` storage (name, frequency, mode, bandwidth, gain),
+  a ★ FAVORITES section in the menu, START on the waterfall adds the current
+  frequency, X in the menu deletes.
+- **RDS** — decoder in the C helper (Costas loop on the 57 kHz subcarrier,
+  block synchronization, groups 0A/0B and 2A/2B): station name (PS), PI,
+  PTY and RadioText under the frequency digits. Needs channel bandwidth
+  ≥ 160 kHz.
+- **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
+  signal per entry, D-pad left/right to step manually, B stops on the
+  current one.
+- **ADS-B 1090 MHz decoder** — Mode S frames from `rtl_adsb`, CRC-24, a list
+  of aircraft: callsign, altitude, speed/heading, CPR position. An 868 MHz
+  antenna is weak at 1090 MHz — a 1090 antenna helps for ADS-B.
+- **433 MHz decoder** — live `rtl_433`: weather sensors, remotes, sockets,
+  TPMS (191 protocols), frames as a readable list.
+- **Band presets** in the menu: CB channel 20 AM 27.205 (edge of the R820T
+  range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
+  and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
+  70 cm calling 433.500, 433.92 remotes, PMR446 channel 1 and band center,
+  868 band, MeshCore 869.618, ADS-B 1090.
+- `rtl_power` scans (860–880, 430–440, FM 88–108) with a spectrum chart,
+  dongle test, USB speed detection (at 12 Mb/s instead of 480 you get a
+  replug-the-dongle message and an automatically lower sample rate).
+  Nothing disappears from the screen on its own — every screen waits for a
+  button press.
 
-## Obsługa przycisków
+## Controls
 
-| Przycisk | Działanie |
+| Button | Action |
 |---|---|
-| D-pad lewo/prawo | wybór podkreślonej cyfry częstotliwości |
-| D-pad góra/dół | zmiana wartości podkreślonej cyfry (w menu: nawigacja listy) |
-| X | krok strojenia cyklicznie (w menu: usuń ulubioną) |
+| D-pad left/right | select the highlighted frequency digit |
+| D-pad up/down | change the highlighted digit's value (in menu: list navigation) |
+| X | cycle tuning step (in menu: delete favorite) |
 | L1 / R1 | gain − / + |
-| L2 / R2 | bandwidth (pasmo kanału) − / + |
-| Y | tryb: widmo → WFM → NFM → AM |
-| B | marker na wodospadzie / powrót z ekranów (nigdy nie zamyka aplikacji) |
-| A | menu: ulubione, presety pasm, funkcje |
-| START | dodaj bieżącą częstotliwość do ulubionych |
-| SELECT | pauza wodospadu i dźwięku (ponowny SELECT wznawia) |
-| SELECT + START | wyjście z aplikacji |
+| L2 / R2 | bandwidth (channel width) − / + |
+| Y | mode: spectrum → WFM → NFM → AM |
+| B | marker on the waterfall / back from screens (never closes the app) |
+| A | menu: favorites, band presets, tools |
+| START | add current frequency to favorites |
+| SELECT | pause waterfall and audio (SELECT again resumes) |
+| SELECT + START | exit the app |
 
-Klawiatura też działa (strzałki, Enter/Z, Esc/X, F = ulubiona).
+A keyboard works too (arrows, Enter/Z, Esc/X, F = favorite).
 
-## Instalacja na Trimui Brick / Knulli
+## Installing on Trimui Brick / Knulli
 
-Repo zawiera gotowe binarki aarch64, więc instalacja to skopiowanie plików:
+The repo ships ready-made aarch64 binaries, so installation is just copying
+files:
 
-1. Skopiuj zawartość repo do `/userdata/system/apps/rtlsdr/` na konsoli
-   (pakiet `bricksdr/`, `bricksdr.py`, `bin/`, `lib/`).
-2. Utwórz launcher w Ports: plik `/userdata/roms/ports/BrickSDR.sh`:
+1. Copy the repo contents to `/userdata/system/apps/rtlsdr/` on the console
+   (the `bricksdr/` package, `bricksdr.py`, `bin/`, `lib/`).
+2. Create a Ports launcher: file `/userdata/roms/ports/BrickSDR.sh`:
 
    ```sh
    #!/bin/bash
@@ -80,68 +85,71 @@ Repo zawiera gotowe binarki aarch64, więc instalacja to skopiowanie plików:
    exec python3 /userdata/system/apps/rtlsdr/bricksdr.py >> /userdata/system/apps/rtlsdr/bricksdr.log 2>&1
    ```
 
-   i nadaj mu prawo wykonywania (`chmod +x`).
-3. Podepnij dongle RTL-SDR przez USB-C (OTG/hub; Brick ma jeden port —
-   zasilanie + dongle = hub z PD albo krótka sesja na baterii)
-   i uruchom **Ports → BrickSDR**.
+   and make it executable (`chmod +x`).
+3. Plug the RTL-SDR dongle in over USB-C (OTG/hub; the Brick has one port —
+   power + dongle means a PD hub or a short session on battery)
+   and launch **Ports → BrickSDR**.
 
-Wymagania: Knulli z Pythonem 3 i pygame (są w systemie), `aplay`
-(ALSA/PipeWire) do dźwięku. Karta `/userdata` jest na exFAT bez symlinków,
-dlatego biblioteki w `lib/` leżą jako kopie plików pod obiema nazwami
-(np. `librtlsdr.so.0` i `librtlsdr.so.0.6.0`).
+Requirements: Knulli with Python 3 and pygame (included in the system),
+`aplay` (ALSA/PipeWire) for audio. The `/userdata` card is exFAT without
+symlinks, so the libraries in `lib/` are stored as file copies under both
+names (e.g. `librtlsdr.so.0` and `librtlsdr.so.0.6.0`).
 
-Selftest (bez przejmowania ekranu):
-`BRICKSDR_SELFTEST=1 python3 bricksdr.py` w katalogu aplikacji —
-rysuje ekrany na powierzchni pygame i zapisuje screenshoty do `/tmp`.
+Self-test (without taking over the screen):
+`BRICKSDR_SELFTEST=1 python3 bricksdr.py` in the app directory — draws the
+screens on a pygame surface and saves screenshots to `/tmp`.
 
-`sdr-menu.sh` to stare, tekstowe menu skanów `rtl_power` do porównywania
-anten (wyniki CSV w `wyniki/`); główna aplikacja to GUI.
+`sdr-menu.sh` is the old text menu of `rtl_power` scans for comparing
+antennas (CSV results in `results/`); the main app is the GUI.
 
-## Struktura
+## Layout
 
 ```
-bricksdr.py          cienki launcher
-bricksdr/            pakiet aplikacji (modularnie, bez monolitu)
-  config.py          stałe, ścieżki, kolory, zakres tunera
-  presets.py         presety pasm + menu funkcji
-  sdr.py             strumień rtl_sdr, FFT, wodospad, CSV rtl_power
-  demod.py           audio WFM/NFM/AM (helper C / rtl_fm)
-  decoder433.py      rtl_433 — czyste ramki bez logu technicznego
-  favorites.py       ulubione częstotliwości (ulubione.json)
-  scanner.py         skaner ulubionych
-  rds.py             wyświetlanie RDS z helpera C
-  adsb.py            dekoder ADS-B / Mode S
-  procs.py           bezpieczne uruchamianie i ubijanie procesów rtl_*
-  ui.py              rysowanie ekranów pygame (styl SDR#)
-  app.py             pętla, stany, przyciski
-  selftest.py        selftest na urządzeniu
-native/bricksdr_iq.c helper C: demodulacja + FFT + RDS z jednego strumienia IQ
-bin/                 binarki aarch64 (patrz niżej)
-lib/                 biblioteki aarch64
-licenses/            pliki copyright binarek firm trzecich
-docs/                screenshoty
+bricksdr.py          thin launcher
+bricksdr/            app package (modular, no monolith)
+  config.py          constants, paths, colors, tuner range
+  presets.py         band presets + tools menu
+  sdr.py             rtl_sdr stream, FFT, waterfall, rtl_power CSV
+  demod.py           WFM/NFM/AM audio (C helper / rtl_fm)
+  decoder433.py      rtl_433 — clean frames, no technical log
+  favorites.py       favorite frequencies (favorites.json)
+  scanner.py         favorites scanner
+  rds.py             RDS display from the C helper
+  adsb.py            ADS-B / Mode S decoder
+  procs.py           safe starting/killing of rtl_* processes
+  ui.py              pygame screen drawing (SDR# style)
+  app.py             main loop, states, buttons
+  selftest.py        on-device self-test
+native/bricksdr_iq.c C helper: demodulation + FFT + RDS from one IQ stream
+bin/                 aarch64 binaries (see below)
+lib/                 aarch64 libraries
+licenses/            copyright files of third-party binaries
+docs/                screenshots
 ```
 
-## Binarki i licencje
+## Binaries and licenses
 
-W `bin/` i `lib/` leżą gotowe binarki **aarch64** z pakietów
-**Debian bookworm arm64**, żeby instalacja była kompletna bez budowania:
+`bin/` and `lib/` contain ready-made **aarch64** binaries from
+**Debian bookworm arm64** packages, so the install is complete without
+building anything:
 
 - `rtl_test`, `rtl_power`, `rtl_fm`, `rtl_sdr`, `rtl_tcp`, `rtl_adsb`
-  z pakietu `rtl-sdr 0.6.0-4`, biblioteka `librtlsdr` z `librtlsdr0 0.6.0-4`
-  (projekt rtl-sdr osmocom, GPL),
-- `libusb-1.0` z pakietu `libusb-1.0-0 1.0.26-1` (LGPL),
-- `rtl_433` z pakietu `rtl-433 22.11-1` (GPL),
-- `libSoapySDR` z pakietu `libsoapysdr0.8 0.8.1-3` (zależność rtl_433).
+  from the `rtl-sdr 0.6.0-4` package, the `librtlsdr` library from
+  `librtlsdr0 0.6.0-4` (osmocom rtl-sdr project, GPL),
+- `libusb-1.0` from the `libusb-1.0-0 1.0.26-1` package (LGPL),
+- `rtl_433` from the `rtl-433 22.11-1` package (GPL),
+- `libSoapySDR` from the `libsoapysdr0.8 0.8.1-3` package (rtl_433
+  dependency).
 
-Pliki copyright tych pakietów są w katalogu `licenses/`. Kod źródłowy
-projektów: rtl-sdr — https://github.com/osmocom/rtl-sdr,
+The copyright files of these packages are in the `licenses/` directory.
+Upstream sources: rtl-sdr — https://github.com/osmocom/rtl-sdr,
 rtl_433 — https://github.com/merbanan/rtl_433,
 libusb — https://github.com/libusb/libusb,
 SoapySDR — https://github.com/pothosware/SoapySDR.
 
-`bin/bricksdr_iq` to helper tego projektu (statyczny aarch64). Budowanie
-ze źródła `native/bricksdr_iq.c` (cross-kompilacja, np. na PC z Debianem):
+`bin/bricksdr_iq` is this project's helper (static aarch64). Building it
+from the `native/bricksdr_iq.c` source (cross-compilation, e.g. on a Debian
+PC):
 
 ```sh
 aarch64-linux-gnu-gcc -O3 -march=armv8-a+simd -mtune=cortex-a53 \
@@ -149,6 +157,6 @@ aarch64-linux-gnu-gcc -O3 -march=armv8-a+simd -mtune=cortex-a53 \
 aarch64-linux-gnu-strip bin/bricksdr_iq
 ```
 
-Kod BrickSDR (Python + helper C) jest na licencji MIT — patrz `LICENSE`.
-Binarki firm trzecich zachowują własne licencje (GPL/LGPL/BSL) z katalogu
-`licenses/`.
+The BrickSDR code (Python + C helper) is MIT-licensed — see `LICENSE`.
+Third-party binaries keep their own licenses (GPL/LGPL/BSL) from the
+`licenses/` directory.

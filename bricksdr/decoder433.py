@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — dekoder 433 MHz (rtl_433) jako jedna z funkcji.
+"""BrickSDR — 433 MHz decoder (rtl_433) as one of the features.
 
-Ramki JSON z rtl_433 zbieramy jako (czas, model, dane); log techniczny
-startu rtl_433 jest pomijany — na ekranie tylko czyste ramki.
+JSON frames from rtl_433 are collected as (time, model, data); the
+technical rtl_433 startup log is skipped — only clean frames on screen.
 """
 import json
 import os
@@ -18,7 +18,7 @@ class Decoder433:
     def __init__(self):
         self.proc = None
         self.thread = None
-        self.frames = []         # [(czas, model, dane)]
+        self.frames = []         # [(time, model, data)]
         self.count = 0
         self.started_at = 0.0
         self.error = ""
@@ -59,7 +59,7 @@ class Decoder433:
             for raw in proc.stdout:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("{"):
-                    continue            # log techniczny rtl_433 pomijamy
+                    continue            # skip the technical rtl_433 log
                 try:
                     d = json.loads(line)
                 except ValueError:

@@ -1,24 +1,25 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — stan RDS (nazwa stacji PS, RadioText, PI, PTY).
+"""BrickSDR — RDS state (station name PS, RadioText, PI, PTY).
 
-Sam dekoder RDS siedzi w helperze C (native/bricksdr_iq.c): z MPX
-po dyskryminatorze FM wyciąga podnośną 57 kHz i przysyła pipe'em
-widma rekordy "BRD1" z tekstem PS=..;PI=..;PTY=..;RT=..;SYNC=...
-Ten moduł tylko parsuje rekordy i trzyma stan do wyświetlenia.
-Czysty Python bez pygame — testowalny lokalnie.
+The RDS decoder itself lives in the C helper (native/bricksdr_iq.c):
+from the MPX after the FM discriminator it extracts the 57 kHz
+subcarrier and sends "BRD1" records over the spectrum pipe with text
+PS=..;PI=..;PTY=..;RT=..;SYNC=...
+This module only parses the records and holds state for display.
+Pure Python without pygame — testable locally.
 """
 import re
 import time
 
 _KEY_RE = re.compile(r"(?:^|;)(PS|PI|PTY|RT|SYNC|GRP|ERR)=")
 PTY_NAMES = [
-    "brak", "wiadomości", "aktualności", "informacje", "sport",
-    "edukacja", "dramat", "kultura", "nauka", "różne", "pop",
-    "rock", "easy listening", "klasyka lekka", "klasyka poważna",
-    "inne muzyczne", "pogoda", "finanse", "dzieci", "społeczne",
-    "religia", "telefoniczne", "podróże", "wypoczynek", "jazz",
-    "country", "muzyka narodowa", "oldies", "folk", "dokument",
-    "test alarmu", "alarm",
+    "none", "news", "current affairs", "information", "sport",
+    "education", "drama", "culture", "science", "varied", "pop",
+    "rock", "easy listening", "light classical", "serious classical",
+    "other music", "weather", "finance", "children's programs",
+    "social affairs", "religion", "phone-in", "travel", "leisure",
+    "jazz", "country", "national music", "oldies", "folk",
+    "documentary", "alarm test", "alarm",
 ]
 
 
@@ -27,7 +28,7 @@ class RdsState:
         self.clear()
 
     def clear(self, freq=0):
-        """Nowa stacja = stary PS/RT znika od razu, nie po synchronizacji."""
+        """New station = old PS/RT disappears right away, not after sync."""
         self.ps = ""
         self.rt = ""
         self.pi = ""
@@ -46,8 +47,8 @@ class RdsState:
         return ""
 
     def feed(self, payload):
-        """Rekord BRD1 (bytes/str) -> aktualizacja stanu. True, gdy
-        PS/RT się zmieniły (UI może odświeżyć)."""
+        """BRD1 record (bytes/str) -> state update. True when
+        PS/RT changed (UI may refresh)."""
         if isinstance(payload, bytes):
             payload = payload.decode("ascii", "replace")
         fields = {}
@@ -83,9 +84,9 @@ class RdsState:
         return changed
 
     def status_text(self, bandwidth_hz):
-        """Krótki napis pod częstotliwością w trybie WFM."""
+        """Short label below the frequency in WFM mode."""
         if bandwidth_hz and bandwidth_hz < 160_000:
-            return "RDS: poszerz pasmo ≥160 kHz"
+            return "RDS: widen bandwidth ≥160 kHz"
         if self.ps:
             txt = "RDS: %s" % self.ps
             if self.pi:
@@ -94,5 +95,5 @@ class RdsState:
                 txt += "  (%s)" % self.pty_name
             return txt
         if self.sync:
-            return "RDS: synchronizacja…"
-        return "RDS: szukam…"
+            return "RDS: syncing…"
+        return "RDS: searching…"

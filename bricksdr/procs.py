@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — bezpieczne procesy potomne (rtl_*).
+"""BrickSDR — safe child processes (rtl_*).
 
-Każdy proces startuje we własnej sesji/grupie procesów, a kill_tree()
-zawsze kończy całą grupę: SIGTERM -> chwila -> SIGKILL -> wait()
-(reap, bez zombie i bez osieroconych rtl_* trzymających dongle).
-TailReader zbiera ostatnie linie stderr, żeby błąd (np. zajęty
-dongle: "usb_claim_interface error -6") było widać w UI, zamiast
-pustego ekranu.
+Every process starts in its own session/process group, and kill_tree()
+always ends the whole group: SIGTERM -> a moment -> SIGKILL -> wait()
+(reap, no zombies and no orphaned rtl_* holding the dongle).
+TailReader collects the last stderr lines so an error (e.g. busy
+dongle: "usb_claim_interface error -6") is visible in the UI instead of
+a blank screen.
 """
 import collections
 import os
@@ -16,14 +16,14 @@ import threading
 
 
 def spawn(cmd, **kwargs):
-    """Popen we własnej grupie procesów (killpg obejmuje dzieci)."""
+    """Popen in its own process group (killpg covers children)."""
     kwargs["start_new_session"] = True
-    kwargs.setdefault("bufsize", 0)     # surowe fd, bez bufora Pythona
+    kwargs.setdefault("bufsize", 0)     # raw fd, no Python buffer
     return subprocess.Popen(cmd, **kwargs)
 
 
 def kill_tree(proc, term_timeout=0.6):
-    """Pewnie ubij proces i jego grupę; zawsze zbierz status (wait)."""
+    """Reliably kill a process and its group; always reap the status (wait)."""
     if proc is None:
         return
     try:
@@ -64,7 +64,7 @@ def kill_tree(proc, term_timeout=0.6):
 
 
 class TailReader:
-    """Wątek zbierający ostatnie linie strumienia (stderr) do deque."""
+    """Thread collecting the last lines of a stream (stderr) into a deque."""
 
     def __init__(self, stream, maxlen=12):
         self.lines = collections.deque(maxlen=maxlen)
@@ -88,7 +88,7 @@ class TailReader:
         return list(self.lines)[-n:]
 
     def text(self, n=3):
-        # preferuj linie wyglądające na błąd, pomiń normalny log startu
+        # prefer lines that look like an error, skip the normal startup log
         keys = ("error", "fail", "claim", "no device", "not found",
                 "busy", "denied")
         hits = [ln for ln in self.lines

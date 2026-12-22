@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""BrickSDR — demodulacja audio WFM/NFM/AM.
+"""BrickSDR — WFM/NFM/AM audio demodulation.
 
-Droga główna: IqHelper — jeden strumień rtl_sdr zasila helper w C
-(native/bricksdr_iq.c), który jednocześnie liczy FFT wodospadu
-i demoduluje audio z filtrem kanałowym o regulowanej szerokości.
-AudioDemod (rtl_fm) zostaje tylko jako awaryjny fallback, gdyby
-binarki helpera zabrakło; wtedy wodospad w trybie audio stoi.
+Main path: IqHelper — a single rtl_sdr stream feeds the C helper
+(native/bricksdr_iq.c), which simultaneously computes the waterfall FFT
+and demodulates audio with a channel filter of adjustable width.
+AudioDemod (rtl_fm) remains only as an emergency fallback in case the
+helper binary is missing; then the waterfall stalls in audio mode.
 """
 import os
 import subprocess
@@ -16,7 +16,7 @@ from .procs import TailReader, kill_tree, spawn
 
 
 class AudioDemod:
-    """Proces rtl_fm + aplay->ALSA. start(freq, gain, mode) / stop()."""
+    """rtl_fm process + aplay->ALSA. start(freq, gain, mode) / stop()."""
 
     def __init__(self):
         self.fm_proc = None
@@ -48,8 +48,8 @@ class AudioDemod:
                 fm_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=tool_env())
             self.fm_tail = TailReader(self.fm_proc.stderr)
-            # aplay też z tool_env: XDG_RUNTIME_DIR=/var/run, inaczej
-            # ALSA default (PipeWire) odpowiada "Host is down" i cisza
+            # aplay also with tool_env: XDG_RUNTIME_DIR=/var/run, otherwise
+            # ALSA default (PipeWire) answers "Host is down" and silence
             self.ff_proc = spawn(
                 ff_cmd, stdin=self.fm_proc.stdout,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -63,25 +63,25 @@ class AudioDemod:
             self.status = "audio %s (rtl_fm)" % mode
             return True
         except OSError as e:
-            self.error = "Nie udało się uruchomić audio: %s" % e
+            self.error = "Failed to start audio: %s" % e
             self.status = self.error
             self.stop()
             return False
 
     def poll_error(self):
-        """Wykryj śmierć rtl_fm/aplay (zajęty dongle, brak ALSA)."""
+        """Detect rtl_fm/aplay dying (busy dongle, no ALSA)."""
         if self.error:
             return self.error
         for name, proc, tail in (("rtl_fm", self.fm_proc, self.fm_tail),
                                  ("aplay/ALSA", self.ff_proc, self.ff_tail)):
             if proc is not None and proc.poll() is not None:
                 detail = tail.text() if tail else ""
-                self.error = ("%s zakończył się (kod %s) — dongle może być "
-                              "zajęty albo brak wyjścia audio.%s"
+                self.error = ("%s exited (code %s) — the dongle may be "
+                              "busy or there is no audio output.%s"
                               % (name, proc.returncode,
                                  (" " + detail) if detail else ""))
                 self.status = self.error
-                self.stop()             # ubij drugie ogniwo + reap zombie
+                self.stop()             # kill the other link + reap zombie
                 break
         return self.error
 
@@ -101,12 +101,13 @@ def helper_available():
 
 
 class IqHelper:
-    """Jeden strumień IQ: rtl_sdr -> bricksdr_iq (C) -> aplay + widmo.
+    """Single IQ stream: rtl_sdr -> bricksdr_iq (C) -> aplay + spectrum.
 
-    Helper jednocześnie liczy FFT wodospadu i demoduluje WFM/NFM/AM
-    z filtrem kanałowym o zadanej szerokości pasma. Widmo wraca do
-    Pythona osobnym pipe'em (fd przekazany przez pass_fds), PCM idzie
-    prosto do aplay. Dzięki temu wodospad nie stoi w trybie audio.
+    The helper simultaneously computes the waterfall FFT and demodulates
+    WFM/NFM/AM with a channel filter of the given bandwidth. The spectrum
+    returns to Python over a separate pipe (fd passed via pass_fds), PCM
+    goes straight to aplay. Thanks to this the waterfall does not stall
+    in audio mode.
     """
 
     def __init__(self):
@@ -121,7 +122,7 @@ class IqHelper:
         self.audio_error = ""
         self.started_at = 0.0
         self.freq = 0
-        self.mode = "brak"
+        self.mode = "off"
         self.bandwidth = 0
         self.sample_rate = 0
 
@@ -144,9 +145,9 @@ class IqHelper:
                 env=tool_env())
             self.rtl_tail = TailReader(self.rtl_proc.stderr)
 
-            if mode != "brak":
-                # aplay z tool_env: XDG_RUNTIME_DIR=/var/run, inaczej
-                # ALSA default (PipeWire) odpowiada "Host is down".
+            if mode != "off":
+                # aplay with tool_env: XDG_RUNTIME_DIR=/var/run, otherwise
+                # ALSA default (PipeWire) answers "Host is down".
                 self.aplay_proc = spawn(
                     ["aplay", "-q", "-f", "S16_LE", "-r", "48000",
                      "-c", "1", "-D", "default"],
@@ -176,7 +177,7 @@ class IqHelper:
             self.started_at = time.time()
             return True
         except OSError as e:
-            self.error = "Nie udało się uruchomić strumienia IQ: %s" % e
+            self.error = "Failed to start the IQ stream: %s" % e
             self.stop()
             return False
         finally:
@@ -188,14 +189,14 @@ class IqHelper:
                         pass
 
     def poll_error(self):
-        """Fatalne: rtl_sdr/helper. Śmierć aplay = tylko brak dźwięku,
-        wodospad ma działać dalej (helper ignoruje SIGPIPE)."""
+        """Fatal: rtl_sdr/helper. aplay dying = only no sound,
+        the waterfall must keep working (the helper ignores SIGPIPE)."""
         if self.aplay_proc is not None and not self.audio_error and \
                 self.aplay_proc.poll() is not None:
             detail = self.aplay_tail.text() if self.aplay_tail else ""
             self.audio_error = (
-                "aplay/ALSA zakończył się (kod %s) — wodospad działa, "
-                "dźwięku brak.%s" % (self.aplay_proc.returncode,
+                "aplay/ALSA exited (code %s) — waterfall works, "
+                "no sound.%s" % (self.aplay_proc.returncode,
                                      (" " + detail) if detail else ""))
         if self.error:
             return self.error
@@ -204,8 +205,8 @@ class IqHelper:
                 ("bricksdr_iq", self.helper_proc, self.helper_tail)):
             if proc is not None and proc.poll() is not None:
                 detail = tail.text() if tail else ""
-                self.error = ("%s zakończył się (kod %s). Dongle może być "
-                              "zajęty przez inny proces albo odpięty.%s"
+                self.error = ("%s exited (code %s). The dongle may be "
+                              "busy with another process or unplugged.%s"
                               % (name, proc.returncode,
                                  (" " + detail) if detail else ""))
                 break

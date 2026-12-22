@@ -59,7 +59,7 @@ typedef struct {
     float *hist;
 } decim_real_t;
 
-static const char *g_mode = "brak";
+static const char *g_mode = "off";
 static int g_input_rate = 1024000;
 static int g_bandwidth = 200000;
 static int g_spec_fd = -1;
@@ -323,15 +323,17 @@ static void audio_push(float x)
 }
 
 /* ================= RDS (57 kHz) =================
- * Dekoder RDS z sygnału MPX (przed deemfazą i filtrem audio):
- * pętla Costasa na podnośnej 57 kHz, filtr dolnoprzepustowy I/Q,
- * całkowanie chipów biphase (2375 chipów/s) z korekcją czasu
- * early/late, dekodowanie różnicowe, synchronizacja bloków
- * (syndrom + offsety A/B/C/C'/D) i parsowanie grup 0A/0B (PS)
- * oraz 2A/2B (RadioText). Wynik idzie pipe'em widma jako rekord
- * "BRD1" + uint16le długość + tekst "PS=..;PI=..;RT=..;SYNC=..".
- * Amplituda RDS to tylko ~2 kHz dewiacji z 75 kHz, więc przy
- * paśmie kanału < 160 kHz filtr kanałowy wycina podnośną.
+ * RDS decoder from the MPX signal (before de-emphasis and the
+ * audio filter): Costas loop on the 57 kHz subcarrier, I/Q
+ * low-pass filter, biphase chip integration (2375 chips/s) with
+ * early/late timing correction, differential decoding, block
+ * synchronization (syndrome + A/B/C/C'/D offsets) and parsing of
+ * groups 0A/0B (PS) and 2A/2B (RadioText). The result goes over
+ * the spectrum pipe as a "BRD1" record + uint16le length + text
+ * "PS=..;PI=..;RT=..;SYNC=..".
+ * RDS amplitude is only ~2 kHz of deviation out of 75 kHz, so
+ * with a channel bandwidth < 160 kHz the channel filter cuts
+ * the subcarrier.
  */
 #define RDS_CARRIER 57000.0
 #define RDS_CHIP_RATE 2375.0
@@ -366,11 +368,11 @@ static float biquad_push(biquad_t *b, float x)
 }
 
 typedef struct {
-    int skip;               /* chipy do pominięcia (faza parowania) */
+    int skip;               /* chips to skip (pairing phase) */
     bool have_first;
     float first;
     int prev_enc;
-    uint32_t shift;         /* ostatnie 26 bitów */
+    uint32_t shift;         /* last 26 bits */
     int bits_filled;
     bool synced;
     int expect;             /* 0=A 1=B 2=C 3=D */
@@ -386,7 +388,7 @@ typedef struct {
 static bool g_rds_enabled = false;
 static biquad_t g_rds_lp_i, g_rds_lp_q;
 static double g_rds_phase = 0.0;
-static double g_rds_freq_off = 0.0;   /* rad/próbkę */
+static double g_rds_freq_off = 0.0;   /* rad/sample */
 static float g_rds_power = 0.0f;
 static float g_rds_ring[RDS_RING];
 static long long g_rds_samples = 0;
@@ -451,7 +453,7 @@ static void rds_parse_group(const uint16_t *b, bool c_prime)
     unsigned version_b = (b[1] >> 11) & 1;
     g_rds_pi = b[0];
     g_rds_pty = (b[1] >> 5) & 0x1F;
-    if (type == 0) {                    /* PS: nazwa stacji, 8 znaków */
+    if (type == 0) {                    /* PS: station name, 8 chars */
         int seg = b[1] & 3;
         char c0 = rds_char(b[3] >> 8);
         char c1 = rds_char(b[3]);
@@ -471,7 +473,7 @@ static void rds_parse_group(const uint16_t *b, bool c_prime)
             g_rds_rt[64] = 0;
             g_rds_dirty = true;
         }
-        if (!version_b && !c_prime) {   /* 2A: 4 znaki z bloków 3+4 */
+        if (!version_b && !c_prime) {   /* 2A: 4 chars from blocks 3+4 */
             char cs[4] = {rds_char(b[2] >> 8), rds_char(b[2]),
                           rds_char(b[3] >> 8), rds_char(b[3])};
             for (int i = 0; i < 4; i++) {
@@ -481,7 +483,7 @@ static void rds_parse_group(const uint16_t *b, bool c_prime)
                     g_rds_dirty = true;
                 }
             }
-        } else if (version_b && seg < 16) {  /* 2B: 2 znaki z bloku 4 */
+        } else if (version_b && seg < 16) {  /* 2B: 2 chars from block 4 */
             char cs[2] = {rds_char(b[3] >> 8), rds_char(b[3])};
             for (int i = 0; i < 2; i++) {
                 int pos = seg * 2 + i;
@@ -491,13 +493,13 @@ static void rds_parse_group(const uint16_t *b, bool c_prime)
                 }
             }
         }
-        /* 0x0D = koniec tekstu: przytnij przy wysyłce w Pythonie */
+        /* 0x0D = end of text: trim when sending in Python */
     }
 }
 
 static void rds_feed_bit(rds_dec_t *d, int enc_bit)
 {
-    int bit = enc_bit ^ d->prev_enc;    /* dekodowanie różnicowe */
+    int bit = enc_bit ^ d->prev_enc;    /* differential decoding */
     d->prev_enc = enc_bit;
     d->shift = ((d->shift << 1) | (uint32_t)bit) & 0x3FFFFFFu;
     if (d->bits_filled < 26)
@@ -597,7 +599,7 @@ static void rds_init(int channel_rate)
     biquad_lowpass(&g_rds_lp_i, 2400.0, channel_rate, 0.7071);
     biquad_lowpass(&g_rds_lp_q, 2400.0, channel_rate, 0.7071);
     memset(g_rds_dec, 0, sizeof(g_rds_dec));
-    g_rds_dec[1].skip = 1;      /* druga faza parowania chipów */
+    g_rds_dec[1].skip = 1;      /* second chip pairing phase */
     g_rds_ps[0] = 0;
     g_rds_rt[0] = 0;
     g_rds_rt_ab = -1;
@@ -624,8 +626,8 @@ static void rds_push(float mpx)
     float s = (float)sin(g_rds_phase);
     float li = biquad_push(&g_rds_lp_i, mpx * c);
     float lq = biquad_push(&g_rds_lp_q, -mpx * s);
-    /* Pętla Costasa: błąd ~0,5*sin(2*dphi), bramkowany mocą,
-     * żeby szum bez RDS nie rozstrajał NCO. */
+    /* Costas loop: error ~0.5*sin(2*dphi), gated by power
+     * so noise without RDS does not detune the NCO. */
     float power = li * li + lq * lq;
     g_rds_power += 0.0005f * (power - g_rds_power);
     if (g_rds_power > 2e-6f) {
@@ -645,8 +647,8 @@ static void rds_push(float mpx)
     while (g_rds_samples >= (long long)llrint(g_rds_next_chip)) {
         double end = g_rds_next_chip;
         float chip = rds_integrate(end - spc, end);
-        /* early/late na parze chipów: przesuń granicę ku większej
-         * energii różnicy biphase */
+        /* early/late on the chip pair: move the boundary toward
+         * the larger biphase difference energy */
         float prev = rds_integrate(end - 2.0 * spc, end - spc);
         double off = spc / 4.0;
         float v_e = rds_integrate(end - 2.0 * spc - off, end - spc - off) -
@@ -724,7 +726,7 @@ static void demod_channel_sample(complexf z)
 
 static void setup_demod(void)
 {
-    if (strcmp(g_mode, "brak") == 0) {
+    if (strcmp(g_mode, "off") == 0) {
         g_channel_rate = 0;
         return;
     }
@@ -897,7 +899,7 @@ static void process_iq(const uint8_t *buf, size_t len)
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: bricksdr_iq --mode brak|WFM|NFM|AM --rate HZ "
+            "usage: bricksdr_iq --mode off|WFM|NFM|AM --rate HZ "
             "--bandwidth HZ --spec-fd FD\n");
 }
 
@@ -918,7 +920,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (strcmp(g_mode, "brak") != 0 && strcmp(g_mode, "WFM") != 0 &&
+    if (strcmp(g_mode, "off") != 0 && strcmp(g_mode, "WFM") != 0 &&
         strcmp(g_mode, "NFM") != 0 && strcmp(g_mode, "AM") != 0) {
         usage();
         return 2;
