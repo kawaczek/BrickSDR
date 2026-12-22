@@ -192,13 +192,13 @@ def _draw_top_panel(app):
 
     # status: dongle + linie/s + pauza/strojenie/dźwięk
     parts = []
-    if wf.fps:
+    if wf.fps and not wf.paused:
         parts.append("%.0f linii/s" % wf.fps)
     if wf.paused:
         parts.append("PAUZA")
     if getattr(app, "tuning", False):
         parts.append("strojenie…")
-    if mode != "brak":
+    if mode != "brak" and not wf.paused:
         parts.append("dźwięk %s" % mode)
     if app.audio.status:
         parts.append(app.audio.status)

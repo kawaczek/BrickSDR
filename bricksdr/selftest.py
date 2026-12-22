@@ -208,6 +208,47 @@ def run_selftest(app):
               % (mode, bw, app.waterfall.lines - lines0,
                  app.waterfall.audio_peak_max, app.waterfall.error,
                  app.waterfall.audio_error))
+
+    # pauza SELECT w WFM: wodospad I dźwięk stoją (procesy strumienia
+    # ubite, brak nowych linii/PCM), strojenie w pauzie nie restartuje
+    # audio, ponowny SELECT wznawia oba
+    _draw_for(app, 1)
+    app.on_button(14)                   # SELECT solo = pauza
+    helper = app.waterfall.helper
+    procs_dead = helper.rtl_proc is None and helper.helper_proc is None \
+        and helper.aplay_proc is None and app.audio.fm_proc is None \
+        and app.audio.ff_proc is None
+    lines0 = app.waterfall.lines
+    peak0 = app.waterfall.audio_peak_max
+    freq0 = app.freq
+    app.on_nav(0, 1)                    # strojenie w pauzie: tylko ekran
+    _draw_for(app, 2)
+    pause_ok = app.paused and app.waterfall.paused and procs_dead \
+        and app.waterfall.lines == lines0 \
+        and app.waterfall.audio_peak_max == peak0 \
+        and app.freq != freq0 and helper.helper_proc is None
+    print("selftest: pauza SELECT w WFM: paused=%s procesy_ubite=%s "
+          "linie +%d/2 s szczyt PCM %d->%d freq %.1f->%.1f MHz -> %s"
+          % (app.paused, procs_dead, app.waterfall.lines - lines0,
+             peak0, app.waterfall.audio_peak_max, freq0 / 1e6,
+             app.freq / 1e6, "OK" if pause_ok else "FAIL"))
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-pauza.png")
+    app.on_button(14)                   # SELECT solo = wznowienie
+    app.wait_stream()
+    lines0 = app.waterfall.lines
+    _draw_for(app, 3)
+    helper_alive = helper.helper_proc is not None and \
+        helper.helper_proc.poll() is None
+    aplay_alive = helper.aplay_proc is not None and \
+        helper.aplay_proc.poll() is None
+    resume_ok = not app.paused and app.waterfall.lines > lines0 \
+        and app.waterfall.audio_peak_max > 0 and helper_alive \
+        and aplay_alive and not app.waterfall.error
+    print("selftest: wznowienie SELECT: paused=%s +%d linii/3 s "
+          "szczyt PCM %d helper=%s aplay=%s blad=%r -> %s"
+          % (app.paused, app.waterfall.lines - lines0,
+             app.waterfall.audio_peak_max, helper_alive, aplay_alive,
+             app.waterfall.error, "OK" if resume_ok else "FAIL"))
     app.stop_stream()
 
     # cyfra jak w SDR#: lewo/prawo przesuwa podkreślenie na cyfrę

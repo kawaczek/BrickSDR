@@ -61,7 +61,7 @@ plus mały helper w C do demodulacji.
 | B | marker na wodospadzie / powrót z ekranów (nigdy nie zamyka aplikacji) |
 | A | menu: ulubione, presety pasm, funkcje |
 | START | dodaj bieżącą częstotliwość do ulubionych |
-| SELECT | pauza wodospadu |
+| SELECT | pauza wodospadu i dźwięku (ponowny SELECT wznawia) |
 | SELECT + START | wyjście z aplikacji |
 
 Klawiatura też działa (strzałki, Enter/Z, Esc/X, F = ulubiona).

@@ -24,7 +24,8 @@ Obsługa (Trimui Brick / Knulli):
     D-pad lewo/prawo ręcznie poprzednia/następna, B stop na bieżącej,
     A menu
   Dekoder ADS-B (menu): samoloty 1090 MHz, L1/R1 gain, B menu
-  SELECT pauza wodospadu   SELECT+START wyjście z aplikacji
+  SELECT pauza wodospadu i dźwięku (strumień IQ zatrzymany,
+    ponowny SELECT wznawia)   SELECT+START wyjście z aplikacji
 Klawiatura: strzałki, Enter/Z=A, Esc/X=B, Q=krok, W=tryb, A/S=gain,
   ,/. = pasmo kanału -/+, F=dodaj do ulubionych, Delete=usuń ulubioną.
 
@@ -94,6 +95,7 @@ class BrickSDR:
         self.step_idx = STEPS.index(100_000)   # podkreślona cyfra 100 kHz
         self.gain_idx = 22           # 40,2 dB
         self.mode_idx = 0            # brak = wodospad od startu (widać FM)
+        self.paused = False          # SELECT: wodospad i dźwięk stoją
         self.marker_mode = False     # B: kreska na widmie, D-pad ją rusza
         self.marker_offset = 0       # Hz względem częstotliwości środkowej
         self.suggested_mode_idx = 1  # WFM — pierwszy Y włącza dźwięk
@@ -226,7 +228,10 @@ class BrickSDR:
     def start_stream(self, delay=0.4):
         """Poproś o (re)start strumienia po debounce; nie blokuje UI.
         Helper C: wodospad i demodulacja jednocześnie. Bez helpera
-        fallback: brak -> wodospad, WFM/NFM/AM -> samo audio rtl_fm."""
+        fallback: brak -> wodospad, WFM/NFM/AM -> samo audio rtl_fm.
+        W pauzie nic nie startuje — parametry zastosuje wznowienie."""
+        if self.paused:
+            return
         with self._stream_cond:
             self._stream_pending = (self.freq, GAINS[self.gain_idx],
                                     MODES[self.mode_idx],
@@ -295,6 +300,28 @@ class BrickSDR:
         self.waterfall.stop()
         self.audio.stop()
 
+    def toggle_pause(self):
+        """SELECT solo: pauza wodospadu I dźwięku.
+
+        Samo waterfall.paused tylko odrzucało linie widma, a helper C
+        dalej demodulował do aplay — radio grało mimo pauzy. Dlatego
+        pauza zatrzymuje cały strumień IQ (rtl_sdr + helper + aplay,
+        w fallbacku rtl_fm + aplay), a wznowienie startuje go od nowa
+        z bieżącymi parametrami. Strojenie/gain/pasmo/tryb w pauzie
+        zmieniają tylko ustawienia na ekranie (start_stream w pauzie
+        nic nie robi), więc dźwięk nie wraca sam."""
+        self.paused = not self.paused
+        self.waterfall.paused = self.paused
+        if self.paused:
+            self.stop_stream()
+            self.waterfall.audio_peak = 0
+        else:
+            if self.scanner.active:
+                # skaner nie przeskakuje od razu po wznowieniu
+                self.scanner.hop_at = time.time()
+                self.scanner.signal_seen = False
+            self.start_stream(delay=0.05)
+
     def retune(self, delay=0.4):
         if self.state == "waterfall":
             self.start_stream(delay=delay)
@@ -322,7 +349,10 @@ class BrickSDR:
 
     def apply_tuning_item(self, item):
         """Preset/ulubiona/skaner: freq + tryb + pasmo + gain od razu,
-        wodospad z dźwiękiem, RDS czyszczony dla nowej stacji."""
+        wodospad z dźwiękiem, RDS czyszczony dla nowej stacji.
+        Jawny wybór presetu/ulubionej zdejmuje pauzę."""
+        self.paused = False
+        self.waterfall.paused = False
         self.marker_mode = False
         self.marker_offset = 0
         self.freq = item["freq"]
@@ -358,7 +388,8 @@ class BrickSDR:
         return level - wf.noise_db
 
     def poll_scanner(self):
-        if not self.scanner.active or self.state != "waterfall":
+        if self.paused or not self.scanner.active \
+                or self.state != "waterfall":
             return
         item = self.scanner.poll(time.time(), self.center_snr_db())
         if item is not None:
@@ -655,8 +686,9 @@ class BrickSDR:
                                self.bandwidth_idx[mode] + delta))
                     self.retune()
             elif btn == 14 and 13 not in self._buttons_held:
-                # SELECT: pauza (z START = wyjście, obsługuje pętla)
-                self.waterfall.paused = not self.waterfall.paused
+                # SELECT: pauza wodospadu i dźwięku
+                # (z START = wyjście, obsługuje pętla)
+                self.toggle_pause()
 
     _ARROWS = {pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0),
                pygame.K_UP: (0, 1), pygame.K_DOWN: (0, -1)}
@@ -770,7 +802,8 @@ class BrickSDR:
                 if self.state == "adsb":
                     self.adsb.poll_error()
                 self.poll_scanner()
-                if self.state == "waterfall" and not self.tuning:
+                if self.state == "waterfall" and not self.tuning \
+                        and not self.paused:
                     if self.unified or MODES[self.mode_idx] == "brak":
                         self.waterfall.poll_error()
                     else:
