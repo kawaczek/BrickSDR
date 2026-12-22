@@ -31,6 +31,10 @@ class Fonts:
         self.label = pygame.font.SysFont("dejavusans", 14, bold=True)
         self.value = pygame.font.SysFont("dejavusans", 21, bold=True)
         self.value_sm = pygame.font.SysFont("dejavusans", 17, bold=True)
+        # footer sizes, largest first: draw_footer picks the largest
+        # that fits the screen width, so help text is never cut off
+        self.footer = [pygame.font.SysFont("dejavusansmono", size)
+                       for size in (16, 15, 14, 13)]
 
 
 def flip():
@@ -58,22 +62,48 @@ def draw_header(app, subtitle):
     s.blit(d, (app.W - d.get_width() - 24, 22))
 
 
+def fit_text(fonts, text, max_width, color=None):
+    """Largest font from the list whose rendering of text fits
+    max_width; if none fits, the smallest font plus an ellipsis.
+    Returns (rendered_surface, font)."""
+    for font in fonts:
+        if font.size(text)[0] <= max_width:
+            return font.render(text, True, MUTED if color is None else color), font
+    font = fonts[-1]
+    while text and font.size(text + "…")[0] > max_width:
+        text = text[:-1].rstrip()
+    return font.render(text + "…", True, MUTED if color is None else color), font
+
+
 def draw_footer(app, text):
-    """Discreet button-help bar at the bottom, like the SDR# bar."""
+    """Discreet button-help bar at the bottom, like the SDR# bar.
+    One line, measured: the font shrinks if needed so the text is
+    never wrapped or cut off at the right edge."""
     s, f = app.screen, app.fonts
     pygame.draw.rect(s, PANEL, (0, app.H - 46, app.W, 46))
     pygame.draw.line(s, BORDER, (0, app.H - 46), (app.W, app.H - 46), 1)
-    s.blit(f.mono_sm.render(text, True, MUTED), (20, app.H - 33))
+    t, _font = fit_text(f.footer, text, app.W - 40)
+    s.blit(t, (20, app.H - 33))
+    return t.get_width()
 
 
-def _wrap(text, width):
+def _wrap(text, width, font=None):
+    """Word wrap by pixel width when a font is given (measured, so
+    lines never overflow their box), else by character count."""
     words, lines, cur = str(text).split(), [], ""
+
+    def fits(s):
+        if font is not None:
+            return font.size(s)[0] <= width
+        return len(s) <= width
+
     for w in words:
-        if len(cur) + len(w) + 1 > width and cur:
+        trial = (cur + " " + w).strip()
+        if cur and not fits(trial):
             lines.append(cur)
             cur = w
         else:
-            cur = (cur + " " + w).strip()
+            cur = trial
     if cur:
         lines.append(cur)
     return lines
@@ -87,10 +117,12 @@ def draw_error_box(app, title, detail, hint):
     pygame.draw.rect(s, RED, box, 3, border_radius=8)
     s.blit(f.lg.render(title, True, RED), (box.x + 28, box.y + 20))
     y = box.y + 72
-    for line in _wrap(detail, 62)[:4]:
+    for line in _wrap(detail, box.width - 56, f.md)[:4]:
         s.blit(f.md.render(line, True, TEXT), (box.x + 28, y))
         y += 32
-    s.blit(f.sm.render(hint, True, ORANGE), (box.x + 28, box.bottom - 42))
+    hint_t, _font = fit_text([f.sm, f.mono_sm], hint, box.width - 56,
+                             ORANGE)
+    s.blit(hint_t, (box.x + 28, box.bottom - 42))
 
 
 def _draw_freq_digits(app, x, y):
@@ -408,10 +440,9 @@ def draw_waterfall(app):
         banner = pygame.Rect(x0, app.H - 96, width, 34)
         pygame.draw.rect(s, (58, 26, 26), banner, border_radius=6)
         pygame.draw.rect(s, RED, banner, 2, border_radius=6)
-        txt = wf.audio_error
-        if len(txt) > 92:
-            txt = txt[:92] + "…"
-        s.blit(f.sm.render(txt, True, TEXT), (x0 + 14, app.H - 90))
+        txt, _font = fit_text([f.sm, f.mono_sm], wf.audio_error,
+                              width - 28, TEXT)
+        s.blit(txt, (x0 + 14, app.H - 90))
 
     if getattr(app, "scanner", None) is not None and app.scanner.active:
         banner = pygame.Rect(x0, sy0, width, 36)
@@ -494,9 +525,9 @@ def draw_menu(app, items):
     draw_toast(app)
     sel_item = items[app.menu_sel] if 0 <= app.menu_sel < len(items) else {}
     if sel_item.get("kind") == "favorite":
-        draw_footer(app, "D-pad — select    [A] tune    [X] delete from Favorites    [B] waterfall    [SEL+START] exit")
+        draw_footer(app, "D-pad select  [A] tune  [X] delete favorite  [B] waterfall  [SEL+START] exit")
     else:
-        draw_footer(app, "D-pad — select    [A] run    [START] add current ★    [B] waterfall    [SEL+START] exit")
+        draw_footer(app, "D-pad select  [A] run  [START] add current ★  [B] waterfall  [SEL+START] exit")
     flip()
 
 
@@ -527,7 +558,7 @@ def draw_running(app):
         pygame.draw.rect(s, PANEL_SEL, fill, border_radius=4)
     hint = f.md.render("Do not unplug the dongle", True, MUTED)
     s.blit(hint, ((app.W - hint.get_width()) // 2, 420))
-    draw_footer(app, "[B] cancel    [SEL+START] exit")
+    draw_footer(app, "[B] cancel  [SEL+START] exit")
     flip()
 
 
@@ -541,9 +572,16 @@ def draw_text(app):
     y = 100
     wrapped = []
     for ln in app.text_lines:
-        while len(ln) > 80:
-            wrapped.append(ln[:80])
-            ln = "    " + ln[80:]
+        # wrap by measured pixels: mono 20 fits ~75 chars, not 86
+        while f.mono.size(ln)[0] > app.W - 72 - 40:
+            cut = len(ln)
+            while cut > 1 and f.mono.size(ln[:cut])[0] > app.W - 72 - 40:
+                cut -= 1
+            space = ln.rfind(" ", 0, cut)
+            if space > cut // 2:      # prefer breaking at a space
+                cut = space
+            wrapped.append(ln[:cut].rstrip())
+            ln = "    " + ln[cut:].lstrip()
         wrapped.append(ln)
     for line in wrapped:
         if y > app.H - 100:
@@ -554,9 +592,9 @@ def draw_text(app):
             col = GREEN
         elif "error" in low or "abort" in low:
             col = ORANGE
-        s.blit(f.mono.render(line[:86], True, col), (56, y))
+        s.blit(f.mono.render(line, True, col), (56, y))
         y += 27
-    draw_footer(app, "[B] back to menu    [SEL+START] exit")
+    draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()
 
 
@@ -631,7 +669,7 @@ def draw_spectrum(app):
     if app.spec_file:
         s.blit(f.sm.render("Saved: " + app.spec_file, True, MUTED),
                (48, app.H - 100))
-    draw_footer(app, "[B] back to menu    [SEL+START] exit")
+    draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()
 
 
@@ -659,9 +697,10 @@ def draw_decoder(app):
         pygame.draw.rect(s, GREEN, (36, y, 6, 66))
         s.blit(f.md.render("%s   %s" % (when, model), True, GREEN),
                (60, y + 6))
-        s.blit(f.mono_sm.render(data[:96], True, TEXT), (60, y + 38))
+        s.blit(fit_text([f.mono_sm], data, app.W - 72 - 48, TEXT)[0],
+               (60, y + 38))
         y += 76
-    draw_footer(app, "[B] stop and back to menu    [SEL+START] exit")
+    draw_footer(app, "[B] stop, back to menu  [SEL+START] exit")
     flip()
 
 
@@ -680,7 +719,7 @@ def draw_adsb(app):
     if dec.error:
         draw_error_box(app, "ADS-B unavailable", dec.error,
                        "[B] menu   [SEL+START] exit")
-        draw_footer(app, "[B] menu    [SEL+START] exit")
+        draw_footer(app, "[B] menu  [SEL+START] exit")
         flip()
         return
     if not planes:
@@ -715,11 +754,10 @@ def draw_adsb(app):
         parts.append("%d msgs" % ac["msgs"])
         age = int(time.time() - ac["last"])
         parts.append("%d s ago" % age)
-        s.blit(f.mono_sm.render("   ".join(parts)[:96], True, MUTED),
-               (60, y + 38))
+        s.blit(fit_text([f.mono_sm], "   ".join(parts),
+                        app.W - 72 - 48, MUTED)[0], (60, y + 38))
         y += 76
-    draw_footer(app, "[L1/R1] gain    [B] stop and back to menu    "
-                     "[SEL+START] exit")
+    draw_footer(app, "[L1/R1] gain  [B] stop, back to menu  [SEL+START] exit")
     flip()
 
 
@@ -789,8 +827,8 @@ HELP_ROWS = [
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
     ("SELECT + START", "exit the app"),
-    ("Keyboard", "arrows, Enter/Z=A, Esc/X=B, W=Y (hold too), Q=step, "
-     "A/S=gain, ,/.=bandwidth, F=fav, R=rec, [/]=squelch"),
+    ("Keyboard", "arrows, Enter/Z=A, Esc/X=B, W=Y (hold too), Q=step"),
+    ("", "A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=squelch"),
 ]
 
 
@@ -801,14 +839,13 @@ def draw_help(app):
     box = pygame.Rect(48, 84, app.W - 96, app.H - 84 - 62)
     pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
     pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
-    y = box.y + 18
+    y = box.y + 14
     for key, desc in HELP_ROWS:
         k = f.value_sm.render(key, True, ACCENT)
         s.blit(k, (box.x + 28, y))
-        d = f.sm.render(desc, True, TEXT)
-        if d.get_width() > box.width - 300:
-            d = f.mono_sm.render(desc, True, TEXT)
+        d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
+                            TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 40
-    draw_footer(app, "[B] back to menu    [SEL+START] exit")
+        y += 38
+    draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()
