@@ -126,3 +126,28 @@ def fmt_bandwidth(hz):
     if hz % 1000 == 0:
         return "%d kHz" % (hz // 1000)
     return ("%.2f kHz" % (hz / 1000.0)).rstrip("0").rstrip(".")
+
+# --- squelch (channel-power threshold in the C helper) ---
+# Levels in dBFS of the filtered channel; None = off (always open).
+# START+L2/R2 adjusts the current mode. Defaults: off for WFM
+# (broadcast FM is always there), -40 dBFS for NFM/AM so band
+# noise stays silent until a signal opens the gate. Synthetic
+# calibration: receiver noise alone sits near -45 dBFS in a
+# 12.5 kHz channel, a weak carrier near -39 dBFS.
+SQUELCH_LEVELS = [None, -60, -55, -50, -45, -40, -35, -30, -25,
+                  -20, -15, -10]
+SQUELCH_DEFAULT_IDX = {"WFM": 0, "NFM": 5, "AM": 5}   # off / -40 / -40
+
+RECORDINGS_DIR = os.environ.get(
+    "BRICKSDR_RECORDINGS", os.path.join(APP_DIR, "recordings"))
+# Last-settings memory; the selftest must never overwrite the
+# user's real state, so it gets its own file.
+STATE_PATH = os.environ.get(
+    "BRICKSDR_STATE",
+    "/tmp/bricksdr-selftest-state.json" if SELFTEST
+    else os.path.join(APP_DIR, "state.json"))
+
+
+def fmt_squelch(idx):
+    level = SQUELCH_LEVELS[idx]
+    return "OFF" if level is None else "%d dB" % level

@@ -19,6 +19,14 @@ Controls (Trimui Brick / Knulli):
   A menu (cancels the marker)   B marker: enter / accept to center
   (B NEVER closes the app; in menus/screens B = back)
   START (alone) add the current frequency to Favorites
+  START+L2/R2 squelch threshold -/+ for the current mode
+    (off for WFM by default, -40 dBFS for NFM/AM; the SQL box
+     turns green while the gate is open)
+  MENU record audio to WAV (recordings/, REC + time on screen;
+    menu item too) — records what plays, across retunes
+  Last settings (freq/mode/bandwidth/gain/step/squelch) are
+    restored at startup from state.json; an S-meter (SNR in the
+    channel) sits on the spectrum
   in the menu: Favorites section on top, X deletes the selected favorite
   RDS: in WFM the station name (PS) and RadioText below the frequency
   Favorites scanner (menu): silence 1.5 s / signal 6 s per entry,
@@ -28,7 +36,8 @@ Controls (Trimui Brick / Knulli):
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
 Keyboard: arrows, Enter/Z=A, Esc/X=B, Q=step, W=mode, A/S=gain,
-  ,/. = channel bandwidth -/+, F=add to Favorites, Delete=delete favorite.
+  ,/. = channel bandwidth -/+, F=add to Favorites, Delete=delete favorite,
+  R=record, [/]=squelch -/+.
 
 Tuning: the on-screen frequency changes right away, and a worker
 thread restarts rtl_sdr/rtl_fm after ~400 ms without presses (debounce).
@@ -47,14 +56,17 @@ import pygame
 
 from . import ui
 from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
-                     FREQ_MIN, GAINS, H, MODES, OUT_DIR, SELFTEST, STEPS, W,
-                     dongle_status, tool_env)
+                     FREQ_MIN, GAINS, H, MODES, OUT_DIR, RECORDINGS_DIR,
+                     SELFTEST, SQUELCH_DEFAULT_IDX, SQUELCH_LEVELS, STATE_PATH,
+                     STEPS, W, dongle_status, fmt_squelch, tool_env)
 from .adsb import AdsbDecoder
 from .decoder433 import Decoder433
 from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
 from .presets import func_items, preset_items
+from .recorder import Recorder
 from .scanner import FavoriteScanner
+from .state import load_state, save_state
 from .procs import kill_tree, spawn
 from .sdr import WaterfallStream, parse_rtl_power_csv
 
@@ -101,6 +113,13 @@ class BrickSDR:
         self.marker_offset = 0       # Hz relative to the center frequency
         self.suggested_mode_idx = 1  # WFM — first Y turns sound on
         self.bandwidth_idx = dict(BANDWIDTH_DEFAULT_IDX)
+        self.squelch_idx = dict(SQUELCH_DEFAULT_IDX)
+        self.recorder = Recorder(RECORDINGS_DIR)
+        self._state_saved_at = 0.0
+        self._smeter_snr = None
+        self._smeter_seq = -1
+        self._start_pending = False   # START held: favorite on release,
+        self._start_used = False      # unless L2/R2 used it as modifier
         self.unified = helper_available()  # waterfall+sound from a single IQ stream
         self.waterfall = WaterfallStream()
         self.audio = AudioDemod()    # fallback only, without the C helper
@@ -148,12 +167,129 @@ class BrickSDR:
         self._spec_cache_key = None
 
         os.makedirs(OUT_DIR, exist_ok=True)
+        self._restore_state()
 
     def current_bandwidth(self, mode=None):
         mode = mode or MODES[self.mode_idx]
         if mode not in BANDWIDTHS:
             mode = "WFM"
         return BANDWIDTHS[mode][self.bandwidth_idx[mode]]
+
+    # ---------- last-settings memory ----------
+    def _restore_state(self):
+        data = load_state(STATE_PATH)
+        if not data:
+            return
+        try:
+            self.freq = max(FREQ_MIN, min(FREQ_MAX, int(data["freq"])))
+        except (KeyError, TypeError, ValueError):
+            pass
+        if data.get("mode") in MODES:
+            self.mode_idx = MODES.index(data["mode"])
+            self.suggested_mode_idx = self.mode_idx or 1
+        for attr, limit in (("gain_idx", len(GAINS)),
+                            ("step_idx", len(STEPS))):
+            try:
+                setattr(self, attr,
+                        max(0, min(limit - 1, int(data[attr]))))
+            except (KeyError, TypeError, ValueError):
+                pass
+        for mode, table, dest in (
+                (m, BANDWIDTHS, self.bandwidth_idx) for m in BANDWIDTHS):
+            try:
+                dest[mode] = max(0, min(len(table[mode]) - 1,
+                                        int(data["bandwidth_idx"][mode])))
+            except (KeyError, TypeError, ValueError):
+                pass
+        for mode in SQUELCH_DEFAULT_IDX:
+            try:
+                self.squelch_idx[mode] = max(
+                    0, min(len(SQUELCH_LEVELS) - 1,
+                           int(data["squelch_idx"][mode])))
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    def save_state_now(self, force=False):
+        now = time.time()
+        if not force and now - self._state_saved_at < 1.0:
+            return
+        self._state_saved_at = now
+        save_state(STATE_PATH, {
+            "freq": self.freq,
+            "mode": MODES[self.mode_idx],
+            "gain_idx": self.gain_idx,
+            "step_idx": self.step_idx,
+            "bandwidth_idx": dict(self.bandwidth_idx),
+            "squelch_idx": dict(self.squelch_idx),
+        })
+
+    def current_squelch_db(self, mode=None):
+        mode = mode or MODES[self.mode_idx]
+        if mode not in SQUELCH_DEFAULT_IDX:
+            return None
+        return SQUELCH_LEVELS[self.squelch_idx[mode]]
+
+    def adjust_squelch(self, delta):
+        mode = MODES[self.mode_idx]
+        if mode not in SQUELCH_DEFAULT_IDX:
+            self.toast("Squelch: turn audio on with Y first")
+            return
+        self.squelch_idx[mode] = max(
+            0, min(len(SQUELCH_LEVELS) - 1,
+                   self.squelch_idx[mode] + delta))
+        self.toast("Squelch %s: %s" % (mode,
+                                       fmt_squelch(self.squelch_idx[mode])))
+        self.save_state_now()
+        self.retune()
+
+    def toggle_recording(self):
+        if self.recorder.active:
+            path, seconds = self.recorder.stop()
+            self.toast("Saved %s (%.0f s)"
+                       % (os.path.basename(path), seconds))
+            return
+        mode = MODES[self.mode_idx]
+        if mode == "off":
+            self.toast("Turn audio on with Y to record")
+            return
+        path = self.recorder.start(self.freq, mode)
+        self.toast("REC %s" % os.path.basename(path))
+
+    def signal_level(self):
+        """S-meter: (snr_db, label) from the spectrum in the
+        channel, smoothed per spectrum line. Relative scale:
+        4 dB of SNR per S unit, S9 at 36 dB, S9+dB above."""
+        wf = self.waterfall
+        if wf.line_seq != self._smeter_seq:
+            self._smeter_seq = wf.line_seq
+            snr = self.center_snr_db() if not self.scanner.active \
+                else None
+            if snr is None:
+                # scanner guard uses hop time; meter wants raw SNR
+                snr = self._raw_snr_db()
+            if snr is not None:
+                snr = max(0.0, snr)
+                self._smeter_snr = snr if self._smeter_snr is None \
+                    else self._smeter_snr + (snr - self._smeter_snr) * 0.35
+        snr = self._smeter_snr
+        if snr is None:
+            return None, "S—"
+        if snr > 36:
+            return snr, "S9+%d" % round(snr - 36)
+        return snr, "S%d" % int(snr // 4)
+
+    def _raw_snr_db(self):
+        wf = self.waterfall
+        if not wf.spec_line or wf.noise_db is None:
+            return None
+        mode = MODES[self.mode_idx]
+        span_hz = self.current_bandwidth(mode) if mode in BANDWIDTHS \
+            else 50_000
+        half = max(2, int(span_hz / 2 / wf.sample_rate
+                          * len(wf.spec_line)))
+        center = len(wf.spec_line) // 2
+        window = sorted(wf.spec_line[center - half:center + half + 1])
+        return window[int(len(window) * 0.75)] - wf.noise_db
 
     # ---------- Favorites / sectioned menu ----------
     def menu_items(self):
@@ -174,6 +310,17 @@ class BrickSDR:
         items.extend(preset_items())
         items.append({"title": "FUNCTIONS", "kind": "header",
                       "desc": "decoder, spectrum scans, dongle test"})
+        if self.recorder.active:
+            items.append({
+                "title": "Stop recording (%.0f s)"
+                         % self.recorder.elapsed,
+                "kind": "record",
+                "desc": os.path.basename(self.recorder.path)})
+        else:
+            items.append({
+                "title": "Record audio (WAV)", "kind": "record",
+                "desc": "records what plays to recordings/ — "
+                        "or MENU on the waterfall"})
         items.extend(func_items())
         return items
 
@@ -238,7 +385,9 @@ class BrickSDR:
         with self._stream_cond:
             self._stream_pending = (self.freq, GAINS[self.gain_idx],
                                     MODES[self.mode_idx],
-                                    self.current_bandwidth())
+                                    self.current_bandwidth(),
+                                    self.current_squelch_db())
+            self.save_state_now()
             self._stream_deadline = time.time() + delay
             self.tuning = True
             if self._stream_thread is None or \
@@ -261,7 +410,8 @@ class BrickSDR:
                 if wait > 0:
                     self._stream_cond.wait(timeout=wait)
                     continue
-                freq, gain, mode, bandwidth = self._stream_pending
+                freq, gain, mode, bandwidth, squelch_db = \
+                    self._stream_pending
                 self._stream_pending = None
                 self._stream_busy = True
             try:
@@ -269,12 +419,17 @@ class BrickSDR:
                 self.audio.stop()
                 if self.unified:
                     self.audio.status = ""
-                    self.waterfall.start(freq, gain, mode, bandwidth)
+                    self.waterfall.start(freq, gain, mode, bandwidth,
+                                         squelch_db=squelch_db,
+                                         pcm_sink=self.recorder.write)
                 elif mode == "off":
                     self.audio.status = ""
                     self.waterfall.start(freq, gain, mode, bandwidth)
                 else:
-                    self.audio.start(freq, gain, mode)
+                    # rtl_fm fallback: recording works, squelch does
+                    # not (it lives in the C helper)
+                    self.audio.start(freq, gain, mode,
+                                     pcm_sink=self.recorder.write)
             except Exception:
                 pass
             with self._stream_cond:
@@ -380,17 +535,10 @@ class BrickSDR:
             return None
         if wf.last_line_at < self.scanner.hop_at:
             return None         # lines still from the old frequency
-        mode = MODES[self.mode_idx]
-        span_hz = self.current_bandwidth(mode) if mode in BANDWIDTHS \
-            else 50_000
-        half = max(2, int(span_hz / 2 / wf.sample_rate * len(wf.spec_line)))
-        center = len(wf.spec_line) // 2
-        window = sorted(wf.spec_line[center - half:center + half + 1])
         # upper quartile instead of the peak: a single noise spike in
         # AM/NFM does not fake a signal, and a filled FM/LoRa channel
         # still shows
-        level = window[int(len(window) * 0.75)]
-        return level - wf.noise_db
+        return self._raw_snr_db()
 
     def poll_scanner(self):
         if self.paused or not self.scanner.active \
@@ -412,6 +560,12 @@ class BrickSDR:
                             and it["mode"] == entry["mode"]:
                         self.menu_sel = idx
                         break
+            return
+        if item["kind"] == "record":
+            self.toggle_recording()
+            if self.recorder.active:
+                self.state = "waterfall"
+                self.start_stream(delay=0.05)
             return
         if item["kind"] in ("preset", "favorite"):
             self.scanner.stop()
@@ -543,6 +697,8 @@ class BrickSDR:
         self.adsb.stop()
         self.scanner.stop()
         self.stop_stream()
+        self.recorder.stop()
+        self.save_state_now(force=True)
         with self._stream_cond:
             self._stream_cond.notify_all()
 
@@ -654,10 +810,15 @@ class BrickSDR:
         elif btn == 4:
             self.on_back()
         elif btn == 13 and 14 not in self._buttons_held:
-            # START alone: add current to Favorites
-            # (SELECT+START = exit, handled by the loop before on_button)
+            # START alone adds to Favorites on RELEASE, so that
+            # START+L2/R2 can adjust squelch instead (modifier).
+            # SELECT+START = exit, handled by the loop first.
+            self._start_pending = True
+            self._start_used = False
+        elif btn == 12:
+            # MENU: record audio toggle
             if self.state in ("waterfall", "menu"):
-                self.add_current_favorite()
+                self.toggle_recording()
         elif self.state == "menu" and btn == 6:
             self.delete_selected_favorite()   # X deletes the favorite from the list
         elif self.state == "adsb" and btn in (8, 9):
@@ -682,6 +843,10 @@ class BrickSDR:
             elif btn == 9:                    # R1: gain +
                 self.gain_idx = min(len(GAINS) - 1, self.gain_idx + 1)
                 self.retune()
+            elif btn in (10, 11) and 13 in self._buttons_held:
+                # START+L2/R2: squelch threshold -/+
+                self._start_used = True
+                self.adjust_squelch(-1 if btn == 10 else 1)
             elif btn in (10, 11):             # L2/R2: channel bandwidth -/+
                 mode = MODES[self.mode_idx]
                 if mode in BANDWIDTHS:
@@ -742,7 +907,13 @@ class BrickSDR:
             elif k == pygame.K_PERIOD:
                 self.on_button(11)
             elif k == pygame.K_f:
-                self.on_button(13)      # add to Favorites
+                self.add_current_favorite()
+            elif k == pygame.K_r:
+                self.toggle_recording()
+            elif k == pygame.K_LEFTBRACKET:
+                self.adjust_squelch(-1)
+            elif k == pygame.K_RIGHTBRACKET:
+                self.adjust_squelch(1)
             elif k == pygame.K_DELETE:
                 self.on_button(6)       # delete favorite (in menu)
         elif event.type == pygame.KEYUP:
@@ -765,6 +936,11 @@ class BrickSDR:
                 self.on_button(event.button)
         elif event.type == pygame.JOYBUTTONUP:
             self._buttons_held.discard(event.button)
+            if event.button == 13 and self._start_pending:
+                self._start_pending = False
+                if not self._start_used and \
+                        self.state in ("waterfall", "menu"):
+                    self.add_current_favorite()
 
     def draw(self):
         if self.state == "waterfall":

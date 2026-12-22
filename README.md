@@ -33,6 +33,18 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   block synchronization, groups 0A/0B and 2A/2B): station name (PS), PI,
   PTY and RadioText under the frequency digits. Needs channel bandwidth
   ≥ 160 kHz.
+- **Squelch** — channel-power gate in the C helper (3 dB hysteresis,
+  ~300 ms hang, click-free ramp): START+L2/R2 adjusts the threshold for
+  the current mode (off for WFM by default, -40 dBFS for NFM/AM so band
+  noise stays silent). The SQUELCH box turns green while the gate is open.
+- **Audio recording** — MENU button (or the menu item) records what plays
+  to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
+  the file name), with a red ● REC indicator and elapsed time on screen.
+  Recording continues across retunes.
+- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit
+  and squelch are saved to `state.json` and restored at startup.
+- **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
+  segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
   signal per entry, D-pad left/right to step manually, B stops on the
   current one.
@@ -64,11 +76,13 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | Y | mode: spectrum → WFM → NFM → AM |
 | B | marker on the waterfall / back from screens (never closes the app) |
 | A | menu: favorites, band presets, tools |
-| START | add current frequency to favorites |
+| START | add current frequency to favorites (on release) |
+| START + L2 / R2 | squelch threshold − / + |
+| MENU | record audio to WAV (start/stop) |
 | SELECT | pause waterfall and audio (SELECT again resumes) |
 | SELECT + START | exit the app |
 
-A keyboard works too (arrows, Enter/Z, Esc/X, F = favorite).
+A keyboard works too (arrows, Enter/Z, Esc/X, F = favorite, R = record, [/] = squelch −/+).
 
 ## Installing on Trimui Brick / Knulli
 

@@ -322,7 +322,12 @@ def run_selftest(app):
     app.favorites = favs
     app.state = "waterfall"
     app.freq, app.mode_idx, app.gain_idx = 101_100_000, MODES.index("WFM"), 22
-    app.on_button(13)                      # START alone = add current
+    app._buttons_held = {13}
+    app.on_button(13)                      # START press (pending)
+    app._buttons_held = set()
+    app.handle_event(pygame.event.Event(pygame.JOYBUTTONUP,
+                                        {"button": 13}))
+    # START alone adds on release (START+L2/R2 = squelch)
     ok_start = favs.contains(101_100_000, "WFM") \
         and "Added" in app.fav_msg
     app.state = "menu"
@@ -505,6 +510,69 @@ def run_selftest(app):
     ui.draw_decoder(app)
     pygame.image.save(app.screen, "/tmp/bricksdr-selftest-decoder.png")
     print("selftest: decoder -> /tmp/bricksdr-selftest-decoder.png")
+
+    # squelch + recording + state + S-meter (no dongle needed):
+    # START+L2/R2 adjusts squelch, MENU records WAV, state.json
+    # round-trips, S-meter maps SNR to S units.
+    import struct as _struct
+    import wave as _wave
+    from .config import STATE_PATH
+    from .recorder import Recorder
+    from .state import load_state
+    app.state = "waterfall"
+    app.mode_idx = MODES.index("NFM")
+    app.freq = 446_006_250
+    app.squelch_idx["NFM"] = 5             # -40 dB default
+    real_start = app.start_stream
+    app.start_stream = lambda delay=0.4: None
+    app._buttons_held = {13}
+    app.on_button(13)
+    app.on_button(11)                      # START+R2: -40 -> -35
+    ok_sql_up = app.current_squelch_db() == -35 and app._start_used
+    app.on_button(10)                      # START+L2: back to -40
+    app._buttons_held = set()
+    app.handle_event(pygame.event.Event(pygame.JOYBUTTONUP,
+                                        {"button": 13}))
+    ok_sql = ok_sql_up and app.current_squelch_db() == -40
+    # recording: MENU toggles, PCM sink writes a real WAV
+    app.recorder = Recorder("/tmp/bricksdr-selftest-recordings")
+    app.on_button(12)                      # MENU = record
+    ok_rec_start = app.recorder.active
+    app.recorder.write(_struct.pack("<48000h", *([2000] * 48000)))
+    app.waterfall.spec_line = [0.0] * 512
+    for _i in range(240, 273):
+        app.waterfall.spec_line[_i] = 28.0
+    app.waterfall.noise_db = 0.0
+    app.waterfall.line_seq += 1
+    app.waterfall.channel_db = -31.0
+    app.waterfall.squelch_open = True
+    snr, label = app.signal_level()
+    ok_smeter = label == "S7" and abs(snr - 28.0) < 0.1
+    ui.draw_waterfall(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-squelch-rec.png")
+    app.on_button(12)                      # MENU = stop
+    rec_files = []
+    import glob as _glob
+    rec_files = sorted(_glob.glob(
+        "/tmp/bricksdr-selftest-recordings/*.wav"))
+    ok_rec = ok_rec_start and not app.recorder.active and rec_files
+    if rec_files:
+        _w = _wave.open(rec_files[-1])
+        ok_rec = ok_rec and _w.getnframes() == 48000 \
+            and _w.getframerate() == 48000 and _w.getnchannels() == 1
+        _w.close()
+    # state: save + restore into a fresh settings load
+    app.gain_idx = 20
+    app.save_state_now(force=True)
+    saved = load_state(STATE_PATH)
+    ok_state = saved.get("freq") == 446_006_250 \
+        and saved.get("mode") == "NFM" and saved.get("gain_idx") == 20 \
+        and saved.get("squelch_idx", {}).get("NFM") == 5
+    del app.start_stream
+    print("selftest: squelch START+L2/R2=%s recording WAV=%s "
+          "S-meter=%s (%s, SNR %.0f dB) state.json=%s "
+          "-> /tmp/bricksdr-selftest-squelch-rec.png"
+          % (ok_sql, ok_rec, ok_smeter, label, snr or 0, ok_state))
 
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)

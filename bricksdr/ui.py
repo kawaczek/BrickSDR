@@ -16,7 +16,7 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      DIGIT_DIM, FFT_N, GAINS, GREEN, GRID, MODES, MUTED,
                      ORANGE, PANEL, PANEL_SEL, PEAK, RED, SELFTEST, SPEC_BG,
                      STEPS, TEXT, TRACE, TRACE_FILL, fmt_bandwidth, fmt_freq,
-                     fmt_step)
+                     fmt_squelch, fmt_step)
 
 
 class Fonts:
@@ -190,13 +190,28 @@ def _draw_top_panel(app):
 
     bw_txt = fmt_bandwidth(app.current_bandwidth(mode)) \
         if mode != "off" else "—"
-    box_w = (rw - 2 * 8) // 3
+    box_w = (rw - 3 * 8) // 4
     _info_box(app, rx, 60, box_w, "BAND [L2/R2]", bw_txt,
               ACCENT if mode != "off" else MUTED)
     _info_box(app, rx + box_w + 8, 60, box_w, "GAIN [L1/R1]",
               "%.1f dB" % GAINS[app.gain_idx])
-    _info_box(app, rx + 2 * (box_w + 8), 60, box_w, "STEP/DIGIT [X]",
+    _info_box(app, rx + 2 * (box_w + 8), 60, box_w, "STEP [X]",
               fmt_step(STEPS[app.step_idx]))
+    # squelch: green while the gate is open, orange while closed
+    if mode == "off":
+        sql_txt, sql_col = "—", MUTED
+    else:
+        sql_txt = fmt_squelch(app.squelch_idx[mode])
+        if app.current_squelch_db(mode) is None:
+            sql_col = MUTED
+        elif wf.squelch_open:
+            sql_col = GREEN
+            sql_txt += " ●"
+        else:
+            sql_col = ORANGE
+            sql_txt += " ○"
+    _info_box(app, rx + 3 * (box_w + 8), 60, box_w,
+              "SQUELCH", sql_txt, sql_col)
 
     # status: dongle + lines/s + pause/tuning/audio
     parts = []
@@ -208,13 +223,24 @@ def _draw_top_panel(app):
         parts.append("tuning…")
     if mode != "off" and not wf.paused:
         parts.append("audio %s" % mode)
+    rec = getattr(app, "recorder", None)
+    if rec is not None and rec.active:
+        parts.append("REC %.0f s" % rec.elapsed)
     if app.audio.status:
         parts.append(app.audio.status)
     col = GREEN if app.dongle_ok else RED
-    d = f.sm.render(app.dongle_txt, True, col)
-    s.blit(d, (rx, 108))
+    t = None
     if parts:
-        t = f.sm.render(" · ".join(parts), True, MUTED)
+        t = f.sm.render(" · ".join(parts), True,
+                        RED if (rec is not None and rec.active) else MUTED)
+    dongle_txt = app.dongle_txt
+    avail = rw - (t.get_width() + 12 if t else 0)
+    while dongle_txt and f.sm.size(dongle_txt)[0] > avail:
+        dongle_txt = dongle_txt[:-2].rstrip() + "…"
+        if len(dongle_txt) < 8:
+            break
+    s.blit(f.sm.render(dongle_txt, True, col), (rx, 108))
+    if t:
         s.blit(t, (app.W - 20 - t.get_width(), 108))
 
 
@@ -233,6 +259,35 @@ def _channel_shading(app, x0, width, y0, y1):
     s.blit(shade, (cx - bw_px // 2, y0))
     for xx in (cx - bw_px // 2, cx - bw_px // 2 + bw_px):
         pygame.draw.line(s, ACCENT, (xx, y0), (xx, y1), 1)
+
+
+def _draw_smeter(app, x1, y0):
+    """S-meter overlay on the spectrum (top right): SNR in the
+    channel as S0-S9+ (4 dB per S unit), segmented bar."""
+    s, f = app.screen, app.fonts
+    snr, label = app.signal_level()
+    box = pygame.Rect(x1 - 252, y0 + 8, 244, 40)
+    shade = pygame.Surface(box.size, pygame.SRCALPHA)
+    shade.fill((10, 14, 24, 205))
+    s.blit(shade, box.topleft)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    txt = label if snr is None else "%s  SNR %.0f dB" % (label, snr)
+    if app.waterfall.channel_db is not None:
+        txt += "  %.0f dBFS" % app.waterfall.channel_db
+    s.blit(f.value_sm.render(txt, True, PEAK if snr else MUTED),
+           (box.x + 10, box.y + 3))
+    # segmented bar: 9 segments + over-range
+    seg_w, seg_gap = 20, 4
+    filled = 0 if snr is None else min(10, int(snr // 4) +
+                                       (1 if snr > 36 else 0))
+    for i in range(10):
+        rect = pygame.Rect(box.x + 10 + i * (seg_w + seg_gap),
+                           box.y + 26, seg_w, 8)
+        if i < filled:
+            col = GREEN if i < 6 else (PEAK if i < 9 else RED)
+            pygame.draw.rect(s, col, rect, border_radius=2)
+        else:
+            pygame.draw.rect(s, GRID, rect, 1, border_radius=2)
 
 
 def draw_waterfall(app):
@@ -296,6 +351,7 @@ def draw_waterfall(app):
         s.blit(f.label.render("dB", True, MUTED), (10, sy1 - 18))
 
     _channel_shading(app, x0, width, sy0, sy1)
+    _draw_smeter(app, x1, sy0 + (36 if app.scanner.active else 0))
     cx = x0 + width // 2
     pygame.draw.line(s, CENTER, (cx, sy0), (cx, sy1), 2)
     marker_x = None
@@ -371,9 +427,9 @@ def draw_waterfall(app):
         draw_footer(app, "Marker: ←→ step ↑↓ x10 [B] accept to center "
                          "[A] menu/cancel [SEL+START] exit")
     else:
-        draw_footer(app, "←→ select digit ↑↓ digit [L1/R1] gain "
-                         "[L2/R2] band [Y] mode [B] marker [A] menu "
-                         "[START]★ [SEL+START] exit")
+        draw_footer(app, "←→ digit ↑↓ tune [Y] mode [B] marker "
+                         "[A] menu [MENU] REC [START+L2/R2] squelch "
+                         "[SEL+START] exit")
     flip()
 
 

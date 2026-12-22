@@ -62,6 +62,7 @@ typedef struct {
 static const char *g_mode = "off";
 static int g_input_rate = 1024000;
 static int g_bandwidth = 200000;
+static double g_squelch_db = -999.0;  /* channel-power gate, -999 = off */
 static int g_spec_fd = -1;
 static int g_channel_rate = 0;
 
@@ -77,6 +78,17 @@ static float g_am_dc = 0.0f;
 static float g_am_rms = 0.05f;
 static float g_audio_hp_x = 0.0f;
 static float g_audio_hp_y = 0.0f;
+
+/* Squelch: EMA of filtered channel power (dBFS, sine amplitude
+ * preserved by the normalized FIR cascade), 3 dB hysteresis and
+ * ~300 ms hang so syllables do not chop. The gate gain ramps
+ * over ~10 ms to avoid clicks. State is reported to the UI in
+ * BSQ1 records next to every spectrum record. */
+static float g_chan_power = 0.0f;
+static float g_sql_alpha = 0.001f;
+static bool g_sql_open = true;
+static long g_sql_hang = 0;
+static float g_sql_gain = 1.0f;
 
 /* Linear resampler state (intermediate audio rate -> 48 kHz). */
 static int g_audio_in_rate = 0;
@@ -677,8 +689,32 @@ static void rds_push(float mpx)
     }
 }
 
+static void squelch_update(complexf z)
+{
+    float power = z.i * z.i + z.q * z.q;
+    g_chan_power += g_sql_alpha * (power - g_chan_power);
+    if (g_squelch_db <= -900.0) {
+        g_sql_open = true;
+        return;
+    }
+    double db = 10.0 * log10((double)g_chan_power + 1e-12);
+    if (!g_sql_open) {
+        if (db >= g_squelch_db) {
+            g_sql_open = true;
+            g_sql_hang = g_channel_rate * 3 / 10;
+        }
+    } else if (db >= g_squelch_db - 3.0) {
+        g_sql_hang = g_channel_rate * 3 / 10;
+    } else if (g_sql_hang > 0) {
+        g_sql_hang--;
+    } else {
+        g_sql_open = false;
+    }
+}
+
 static void demod_channel_sample(complexf z)
 {
+    squelch_update(z);
     float audio = 0.0f;
     if (strcmp(g_mode, "AM") == 0) {
         float mag = sqrtf(z.i * z.i + z.q * z.q);
@@ -721,7 +757,19 @@ static void demod_channel_sample(complexf z)
     float hp = 0.995f * (g_audio_hp_y + audio - g_audio_hp_x);
     g_audio_hp_x = audio;
     g_audio_hp_y = hp;
-    audio_push(hp);
+    /* Squelch gate with a short ramp (no clicks on open/close). */
+    float target = g_sql_open ? 1.0f : 0.0f;
+    float step = 1.0f / fmaxf(1.0f, g_channel_rate * 0.01f);
+    if (g_sql_gain < target) {
+        g_sql_gain += step;
+        if (g_sql_gain > target)
+            g_sql_gain = target;
+    } else if (g_sql_gain > target) {
+        g_sql_gain -= step;
+        if (g_sql_gain < target)
+            g_sql_gain = target;
+    }
+    audio_push(hp * g_sql_gain);
 }
 
 static void setup_demod(void)
@@ -747,6 +795,7 @@ static void setup_demod(void)
         add_stage(factor, 63, cutoff, rate);
         rate = target;
         g_channel_rate = rate;
+        g_sql_alpha = 1.0f - expf(-1.0f / (rate * 0.05f));
         rds_init(rate);
         setup_audio_decim(rate, rate / 64000, 15000.0);
         return;
@@ -771,6 +820,7 @@ static void setup_demod(void)
         rate = next;
     }
     g_channel_rate = rate;
+    g_sql_alpha = 1.0f - expf(-1.0f / (rate * 0.05f));
     if (rate == 64000)
         setup_audio_decim(rate, 2, 12000.0);
     else {
@@ -830,6 +880,27 @@ static void send_spectrum(void)
         im[n] = (g_iq_ring[idx + 1] - 127.5f) * win;
     }
     fft512(re, im);
+
+    /* BSQ1: channel level + squelch state for the UI (S-meter/SQL
+     * indicator): int16le channel dBFS*10, uint8 open, uint8 pad. */
+    {
+        uint8_t sq[8];
+        double db = g_channel_rate > 0
+                        ? 10.0 * log10((double)g_chan_power + 1e-12)
+                        : -120.0;
+        long v = lrint(db * 10.0);
+        if (v > 32767)
+            v = 32767;
+        else if (v < -32768)
+            v = -32768;
+        int16_t sv = (int16_t)v;
+        memcpy(sq, "BSQ1", 4);
+        sq[4] = (uint8_t)(sv & 0xff);
+        sq[5] = (uint8_t)(((uint16_t)sv >> 8) & 0xff);
+        sq[6] = g_sql_open ? 1 : 0;
+        sq[7] = 0;
+        write_all(g_spec_fd, sq, sizeof(sq), &g_spec_broken);
+    }
 
     uint8_t packet[8 + FFT_N * 2];
     memcpy(packet, "BSP1", 4);
@@ -900,7 +971,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: bricksdr_iq --mode off|WFM|NFM|AM --rate HZ "
-            "--bandwidth HZ --spec-fd FD\n");
+            "--bandwidth HZ --spec-fd FD [--squelch-db DB]\n");
 }
 
 int main(int argc, char **argv)
@@ -915,6 +986,8 @@ int main(int argc, char **argv)
             g_bandwidth = atoi(argv[++i]);
         else if (strcmp(argv[i], "--spec-fd") == 0 && i + 1 < argc)
             g_spec_fd = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--squelch-db") == 0 && i + 1 < argc)
+            g_squelch_db = atof(argv[++i]);
         else {
             usage();
             return 2;
@@ -933,10 +1006,16 @@ int main(int argc, char **argv)
         if (flags >= 0)
             fcntl(g_spec_fd, F_SETFL, flags | O_NONBLOCK);
     }
+    /* Start with the gate closed when squelch is set, so band
+     * noise does not burst through while the power EMA settles. */
+    g_sql_open = g_squelch_db <= -900.0;
+    g_sql_gain = g_sql_open ? 1.0f : 0.0f;
     setup_demod();
     fprintf(stderr,
-            "bricksdr_iq: mode=%s rate=%d bandwidth=%d channel_rate=%d\n",
-            g_mode, g_input_rate, g_bandwidth, g_channel_rate);
+            "bricksdr_iq: mode=%s rate=%d bandwidth=%d channel_rate=%d "
+            "squelch_db=%.0f\n",
+            g_mode, g_input_rate, g_bandwidth, g_channel_rate,
+            g_squelch_db);
     fflush(stderr);
 
     uint8_t buf[65536];

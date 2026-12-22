@@ -121,6 +121,8 @@ class WaterfallStream:
         self.audio_error = ""
         self.audio_peak = 0         # PCM peak from the latest spectrum record
         self.audio_peak_max = 0
+        self.channel_db = None      # filtered channel level, dBFS (BSQ1)
+        self.squelch_open = True    # squelch gate state from the helper
         self.thread = None
         self.stop_event = threading.Event()
         self.surface = None
@@ -151,7 +153,7 @@ class WaterfallStream:
         return self.surface
 
     def start(self, freq_hz, gain_db, mode="off", bandwidth_hz=200000,
-              sample_rate=None):
+              sample_rate=None, squelch_db=None, pcm_sink=None):
         self.stop()
         if sample_rate is None:
             speed = dongle_usb_speed()
@@ -166,13 +168,17 @@ class WaterfallStream:
         self.audio_error = ""
         self.audio_peak = 0
         self.audio_peak_max = 0
+        self.channel_db = None
+        self.squelch_open = True
         self.started_at = time.time()
         self.last_line_at = 0.0
         self.stop_event.clear()
 
         if helper_available():
             if not self.helper.start(freq_hz, gain_db, mode,
-                                     bandwidth_hz, sample_rate):
+                                     bandwidth_hz, sample_rate,
+                                     squelch_db=squelch_db,
+                                     pcm_sink=pcm_sink):
                 self.error = self.helper.error
                 return False
             self.proc = self.helper.rtl_proc
@@ -273,6 +279,14 @@ class WaterfallStream:
             buf += data
             while len(buf) >= 6:
                 magic = bytes(buf[:4])
+                if magic == b"BSQ1":
+                    if len(buf) < 8:
+                        break
+                    self.channel_db = \
+                        struct.unpack_from("<h", buf, 4)[0] / 10.0
+                    self.squelch_open = bool(buf[6])
+                    del buf[:8]
+                    continue
                 if magic == b"BRD1":
                     length = struct.unpack_from("<H", buf, 4)[0]
                     if length > 512:
@@ -288,7 +302,8 @@ class WaterfallStream:
                     # resync after any garbage in the pipe:
                     # jump to the nearest known record
                     idxs = [i for i in (buf.find(b"BSP1", 1),
-                                        buf.find(b"BRD1", 1)) if i > 0]
+                                        buf.find(b"BRD1", 1),
+                                        buf.find(b"BSQ1", 1)) if i > 0]
                     if not idxs:
                         del buf[:-3]    # keep a possible start of the magic
                         break
