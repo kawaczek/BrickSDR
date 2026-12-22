@@ -1795,6 +1795,8 @@ HELP_ROWS = [
     ("Y (MeshCore)", "route map: sender > relays > dest, distances"),
     ("Decoders tile", "LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR: A details, Y map"),
     ("MeshCore tile", "decoder, contacts, offline map z8-17, channels, frame log"),
+    ("Tools tile", "Favorites scanner, Signal identifier, Band scans, dongle test"),
+    ("Start screen", "tile menu, silent; B opens the waterfall"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
@@ -1817,6 +1819,84 @@ def draw_help(app):
         d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
                             TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 28
+        y += 27
     draw_footer(app, "[B] back to menu  [SEL+START] exit")
+    flip()
+
+
+def draw_identify(app):
+    """Signal identifier: capture progress, then the verdict."""
+    ident = app.identifier
+    draw_header(app, "Signal identifier — %s" % fmt_freq(ident.freq_hz))
+    s, f = app.screen, app.fonts
+    box = pygame.Rect(48, 84, app.W - 96, app.H - 84 - 62)
+    pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    if ident.phase in ("capturing", "analyzing"):
+        msg = ("Capturing 5 s of IQ at %s…"
+               % fmt_freq(ident.freq_hz)) if ident.phase == "capturing" \
+            else "Analyzing: bandwidth, modulation, chirps, signatures…"
+        t, _font = fit_text([f.lg, f.md], msg, box.width - 56, TEXT)
+        s.blit(t, (box.x + 28, box.y + 60))
+        frac = min(ident.elapsed / 5.0, 1.0) \
+            if ident.phase == "capturing" else 1.0
+        bar = pygame.Rect(box.x + 28, box.y + 140, box.width - 56, 30)
+        pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+        pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+        fill = pygame.Rect(bar.x + 3, bar.y + 3,
+                           int((bar.width - 6) * frac), bar.height - 6)
+        pygame.draw.rect(s, PANEL_SEL, fill, border_radius=4)
+        hint = f.md.render("Listening to what is on this frequency — "
+                           "keep it transmitting", True, MUTED)
+        s.blit(hint, (box.x + 28, box.y + 200))
+        draw_footer(app, "[B] cancel  [SEL+START] exit")
+        flip()
+        return
+    if ident.phase == "error" or not ident.result:
+        t = f.lg.render("Identifier failed", True, RED)
+        s.blit(t, (box.x + 28, box.y + 40))
+        y = box.y + 110
+        for line in _wrap(ident.error or "no result",
+                          box.width - 56, f.md)[:4]:
+            s.blit(f.md.render(line, True, TEXT), (box.x + 28, y))
+            y += 34
+        draw_footer(app, "[B] back to Tools  [SEL+START] exit")
+        flip()
+        return
+    result = ident.result
+    verdict, _font = fit_text([f.title, f.lg], result["verdict"],
+                              box.width - 56, PEAK)
+    s.blit(verdict, (box.x + 28, box.y + 24))
+    conf = result["confidence"]
+    conf_text = f.value.render("confidence %d%%" % conf, True,
+                               GREEN if conf >= 70 else
+                               ORANGE if conf >= 50 else MUTED)
+    s.blit(conf_text, (box.x + 28, box.y + 84))
+    bar = pygame.Rect(box.x + 300, box.y + 88, 320, 20)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=4)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=4)
+    fill = pygame.Rect(bar.x + 2, bar.y + 2,
+                       int((bar.width - 4) * conf / 100.0),
+                       bar.height - 4)
+    pygame.draw.rect(s, GREEN if conf >= 70 else ORANGE, fill,
+                     border_radius=3)
+    y = box.y + 140
+    for line in result["lines"]:
+        for wrapped in _wrap(line, box.width - 56, f.md)[:2]:
+            text, _font = fit_text([f.md, f.sm], wrapped,
+                                   box.width - 56, TEXT)
+            s.blit(text, (box.x + 28, y))
+            y += 36
+        if y > box.bottom - 120:
+            break
+    suggestion = result.get("suggestion")
+    if suggestion:
+        sug, _font = fit_text(
+            [f.lg, f.md], "[A] " + suggestion["title"],
+            box.width - 56, ACCENT)
+        s.blit(sug, (box.x + 28, box.bottom - 64))
+        draw_footer(app, "[A] open suggested decoder  [B] back to Tools  "
+                         "[SEL+START] exit")
+    else:
+        draw_footer(app, "[B] back to Tools  [SEL+START] exit")
     flip()

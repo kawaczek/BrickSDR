@@ -42,7 +42,7 @@ MENU_GROUPS = (
     {
         "id": "tools",
         "title": "Tools",
-        "subtitle": "Scanner, scans, recording",
+        "subtitle": "Scanner, identifier, band scans",
         "icon": "tools",
         "color": (255, 150, 40),
     },
@@ -83,6 +83,7 @@ DECODER_IDS = {
 
 TOOL_IDS = {
     "scanner",
+    "identify",
     "meshcore",       # MeshCore band scan (rtl_power), not the decoder
     "scan868",
     "scan433",
@@ -107,7 +108,7 @@ def group_for_item(item):
         return "decoders"
     if kind in ("squelch", "waterfall_speed", "help"):
         return "settings"
-    if kind in ("scanner", "record", "scan", "test") \
+    if kind in ("scanner", "identify", "record", "scan", "test") \
             or item_id in TOOL_IDS:
         return "tools"
     # A future function should remain reachable even before its

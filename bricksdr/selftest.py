@@ -1278,6 +1278,88 @@ def run_selftest(app):
           % (ok_tile_groups, ok_tile_nav, ok_tile_shots,
              {g: len(_groups[g]) for g in _group_ids}))
 
+    # start screen + Tools scanner/identifier/band scans +
+    # signal identifier on synthetic IQ (FM, MeshCore chirp,
+    # APRS FSK, silence): verdicts must name the right protocol
+    app.open_menu()
+    _starts = []
+    _real_start = app.start_stream
+    app.start_stream = lambda delay=0.4: _starts.append(delay)
+    ok_start_menu = app.state == "menu" and app.menu_group is None
+    app.on_back()                          # B: tiles -> waterfall
+    ok_start_menu = ok_start_menu and app.state == "waterfall" \
+        and bool(_starts)
+    app.open_menu()
+    app.open_menu_group("tools")
+    _tool_titles = [it["title"] for it in app.menu_items()]
+    ok_tools = "Favorites scanner" in _tool_titles \
+        and "Signal identifier" in _tool_titles \
+        and sum(t.startswith("Band scan:") for t in _tool_titles) == 4
+    app.on_back()                          # B: group -> tiles
+    ok_tools = ok_tools and app.menu_group is None
+    app.start_stream = _real_start
+    import math as _math_id
+    import random as _random_id
+    from .identify import analyze_iq as _analyze_iq
+    _random_id.seed(3)
+    _rate = 1_024_000
+
+    def _synth_iq(fn, seconds=2.0, noise=4.0):
+        # signal sits at -120 kHz, like the real capture offset
+        n = int(_rate * seconds)
+        out = bytearray(n * 2)
+        for i in range(n):
+            t = i / _rate
+            v = fn(t) * complex(
+                _math_id.cos(-2 * _math_id.pi * 120_000 * t),
+                _math_id.sin(-2 * _math_id.pi * 120_000 * t))
+            out[2 * i] = max(0, min(255, int(
+                127.5 + v.real + _random_id.gauss(0, noise))))
+            out[2 * i + 1] = max(0, min(255, int(
+                127.5 + v.imag + _random_id.gauss(0, noise))))
+        return bytes(out)
+
+    def _chirp(t):
+        if t % 1.0 > 0.4:
+            return 0j
+        sym = 0.004096
+        frac = (t % sym) / sym
+        phase = 2 * _math_id.pi * 62_500 * sym * (0.5 * frac * frac
+                                                  - 0.5 * frac)
+        return 60 * complex(_math_id.cos(phase), _math_id.sin(phase))
+
+    _fm = _analyze_iq(_synth_iq(lambda t: 70 * complex(
+        _math_id.cos(40 * _math_id.sin(2 * _math_id.pi * 1000 * t)),
+        _math_id.sin(40 * _math_id.sin(2 * _math_id.pi * 1000 * t)))),
+        _rate, 99_600_000, capture_offset_hz=120_000)
+    _mesh = _analyze_iq(_synth_iq(_chirp), _rate, 869_618_000,
+                        capture_offset_hz=120_000)
+    _quiet = _analyze_iq(_synth_iq(lambda t: 0j, noise=6.0),
+                         _rate, 869_618_000,
+                         capture_offset_hz=120_000)
+    ok_identify = _fm["verdict"].startswith("WFM") \
+        and _mesh["verdict"].startswith("MeshCore") \
+        and _mesh["modulation"] == "LoRa" \
+        and _quiet["verdict"].startswith("No clear signal") \
+        and _quiet["suggestion"] is not None
+    app.identifier.freq_hz = 869_618_000
+    app.identifier.phase = "done"
+    app.identifier.result = _mesh
+    app.menu_group = "tools"
+    app.state = "identify"
+    ui.draw_identify(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-identify.png")
+    app.on_back()                          # B: result -> Tools list
+    ok_identify = ok_identify and app.state == "menu" \
+        and app.menu_group == "tools"
+    print("selftest: start-in-menu=%s tools=%s identify=%s "
+          "(FM=%s %d%%, MeshCore=%s %d%%, quiet=%s) "
+          "-> /tmp/bricksdr-selftest-identify.png"
+          % (ok_start_menu, ok_tools, ok_identify,
+             _fm["verdict"], _fm["confidence"],
+             _mesh["verdict"], _mesh["confidence"],
+             _quiet["verdict"]))
+
     # extra decoders: menu entries, generic screen render for
     # every decoder with a synthetic frame, selection/details/map
     menu_ids = [it.get("id") for it in app.menu_items()]

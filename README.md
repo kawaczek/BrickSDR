@@ -18,11 +18,13 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 - **SDR#-style interface** — large frequency digits in boxes, mode buttons
   SPECTRUM/WFM/NFM/AM, spectrum with grid and fill, channel bandwidth
   rectangle, waterfall in the classic palette.
-- **Grouped tile menu** — A opens six category tiles (Favorites, Bands,
-  MeshCore, Decoders, Tools, Settings) with icons and item counts. The
-  D-pad moves over the 3×2 grid, A opens a group's list, and B returns
-  to the tiles and then to the waterfall, so MeshCore, the many
-  decoders, scans/tools and settings each stay in their own place.
+- **Grouped tile menu** — the app starts in the tile menu, silent,
+  with six category tiles (Favorites, Bands, MeshCore, Decoders,
+  Tools, Settings) with icons and item counts. The D-pad moves over
+  the 3×2 grid, A opens a group's list, and B returns to the tiles
+  and then to the waterfall (which starts the stream), so MeshCore,
+  the many decoders, scans/tools and settings each stay in their
+  own place. A on the waterfall reopens the tiles.
 - **Highlighted digit** — left/right moves the highlight across the display
   digits, up/down changes the highlighted digit's value (step from 1 Hz to
   100 MHz, with carry). Holding the D-pad tunes smoothly.
@@ -68,9 +70,22 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   `state.json` and restored at startup.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
-- **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
-  signal per entry, D-pad left/right to step manually, B stops on the
-  current one.
+- **Favorites scanner** (Tools) — hops through favorites: 1.5 s on
+  silence, 6 s on signal per entry, D-pad left/right to step
+  manually, B stops on the current one.
+- **Signal identifier** (Tools) — "what is transmitting here?":
+  captures 5 s of IQ at the tuned frequency (tuned 120 kHz high to
+  dodge the RTL DC spike) and measures occupied bandwidth, centre
+  offset, duty cycle/bursts, envelope and FM-discriminator
+  statistics (AM vs ASK/OOK vs FM vs FSK), LoRa chirp ramps and a
+  symbol-rate estimate. The measurements are scored against the
+  signatures of the protocols BrickSDR decodes plus WFM/NFM/AM
+  voice; the verdict shows a confidence, the reasons, runner-up
+  candidates and a suggested decoder that A opens directly. Quiet
+  frequencies say so honestly and name what usually lives there.
+- **Band scans** (Tools) — `rtl_power` spectrum charts: MeshCore
+  869.3–869.9, 860–880, 430–440 and FM 88–108 MHz, plus the dongle
+  test.
 - **ADS-B 1090 MHz decoder** — Mode S frames from `rtl_adsb`, CRC-24, a list
   of aircraft: callsign, altitude, speed/heading, CPR position. An 868 MHz
   antenna is weak at 1090 MHz — a 1090 antenna helps for ADS-B.
@@ -184,8 +199,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
   70 cm calling 433.500, 433.92 remotes, PMR446 channel 1 and band center,
   868 band, MeshCore 869.618, ADS-B 1090.
-- `rtl_power` scans (860–880, 430–440, FM 88–108) with a spectrum chart,
-  dongle test, USB speed detection (at 12 Mb/s instead of 480 you get a
+- USB speed detection (at 12 Mb/s instead of 480 you get a
   replug-the-dongle message and an automatically lower sample rate).
   Nothing disappears from the screen on its own — every screen waits for a
   button press.
@@ -266,6 +280,7 @@ bricksdr/            app package (modular, no monolith)
   decoder433.py      rtl_433 — clean frames, no technical log
   favorites.py       favorite frequencies (favorites.json)
   scanner.py         favorites scanner
+  identify.py        signal identifier (capture + protocol guess)
   rds.py             RDS display from the C helper
   adsb.py            ADS-B / Mode S decoder
   meshcore.py        MeshCore packet metadata + decoder pipeline

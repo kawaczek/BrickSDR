@@ -35,14 +35,22 @@ Controls (Trimui Brick / Knulli):
     menu item too) — records what plays, across retunes
   Last settings (freq/bandwidth/gain/step/squelch/zoom/
     waterfall floor and speed) are restored at startup from
-    state.json, but the app always starts silent in SPECTRUM
-    (mode off) — the saved sound mode only returns on the
-    first Y press, nothing plays without the user's action;
+    state.json, but the app always starts silent in the tile
+    menu and the waterfall in SPECTRUM (mode off) — the saved
+    sound mode only returns on the first Y press, nothing
+    plays without the user's action;
     an S-meter (SNR in the channel) sits on the spectrum
-  A opens a tile menu (Favorites, Bands, MeshCore, Decoders,
-    Tools, Settings); D-pad moves over tiles, A opens a group,
-    B returns to the tiles and then to the waterfall.  In the
-    Favorites group X deletes the selected favorite
+  The app starts in the tile menu (Favorites, Bands, MeshCore,
+    Decoders, Tools, Settings), silent, no stream running;
+    D-pad moves over tiles, A opens a group, B returns to the
+    tiles and then to the waterfall (which starts the stream).
+    A on the waterfall reopens the tiles.  In the Favorites
+    group X deletes the selected favorite
+  Tools has the Favorites scanner, the Signal identifier
+    (5 s IQ capture at the tuned frequency: bandwidth, duty,
+    modulation, LoRa chirp, symbol rate, protocol verdict with
+    confidence; A opens the suggested decoder) and the band
+    scans (rtl_power spectrum charts)
   RDS: in WFM the station name (PS) and RadioText below the frequency
   Favorites scanner (menu): silence 1.5 s / signal 6 s per entry,
     D-pad left/right manually previous/next, B stop on current,
@@ -102,6 +110,7 @@ from .contacts import CONTACT_FILTERS, ContactBook
 from .decoder433 import Decoder433
 from .channels import ChannelBook
 from .framelog import recent_log_lines
+from .identify import SignalIdentifier
 from .mapview import MapView
 from .menu import GROUP_BY_ID, GROUP_INDEX, grouped_items, menu_tiles
 from .meshcore import MeshcoreDecoder
@@ -153,14 +162,16 @@ class BrickSDR:
             self.W, self.H = w, h
         self.fonts = ui.Fonts()
         self.running = True
-        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore|meshcore_detail|contacts|map|help
+        self.state = "menu"          # starts in the tile menu, silent;
+        # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore|
+        # meshcore_detail|contacts|map|help|identify
         self.dongle_ok, self.dongle_txt = dongle_status()
 
         # SDR
         self.freq = 98_000_000
         self.step_idx = STEPS.index(100_000)   # underlined digit 100 kHz
         self.gain_idx = 22           # 40.2 dB
-        self.mode_idx = 0            # off = waterfall from startup (FM visible)
+        self.mode_idx = 0            # off = silent SPECTRUM waterfall
         self.paused = False          # SELECT: waterfall and sound stopped
         self.marker_mode = False     # B: line on the spectrum, D-pad moves it
         self.marker_offset = 0       # Hz relative to the center frequency
@@ -285,6 +296,7 @@ class BrickSDR:
         self._a_long_fired = False
         self.map_view = MapView(self.contacts)
         self.scanner = FavoriteScanner()
+        self.identifier = SignalIdentifier()
 
         # Favorites (Frequency Manager) + toast message
         self.favorites = Favorites()
@@ -1242,6 +1254,31 @@ class BrickSDR:
         self.map_view.open_route(route, "extdecoder")
         self.state = "map"
 
+    def open_identifier_suggestion(self):
+        """A on the identifier result: open the suggested decoder
+        (or listen in the suggested mode / go to the waterfall)."""
+        ident = self.identifier
+        if ident.phase != "done" or not ident.result:
+            return
+        suggestion = ident.result.get("suggestion")
+        if not suggestion:
+            return
+        kind, value = suggestion["action"]
+        if kind == "waterfall":
+            self.state = "waterfall"
+            self.start_stream(delay=0.05)
+            return
+        if kind == "tune":
+            self.apply_tuning_item({
+                "freq": self.freq, "mode": value,
+                "bandwidth": None, "gain_idx": None})
+            return
+        for item in self.all_menu_items():
+            if item.get("id") == value:
+                self.start_job(item)
+                return
+        self.toast("Suggested decoder not in the menu")
+
     # ---------- menu jobs ----------
     def start_job(self, item):
         if item["kind"] == "fav_add":
@@ -1313,6 +1350,19 @@ class BrickSDR:
             return
         self.scanner.stop()
         self.stop_stream()
+        if item["kind"] == "identify":
+            if self.menu_group is None:
+                self.menu_group = "tools"
+                self.menu_tile_sel = GROUP_INDEX["tools"]
+            if not self.identifier.start(self.freq,
+                                         GAINS[self.gain_idx]):
+                self.show_text("Signal identifier — error",
+                               ["Failed to start capture:",
+                                self.identifier.error])
+                return
+            self.job = item
+            self.state = "identify"
+            return
         if item["kind"] == "extdecoder":
             self.ext_id = item["id"]
             if not self.ext_start(item["id"]):
@@ -1439,6 +1489,7 @@ class BrickSDR:
         self.adsb.stop()
         self.meshcore.stop()
         self.ext_stop_all()
+        self.identifier.stop()
         self.ext_id = None
         self.state = "menu"
         self.dongle_ok, self.dongle_txt = dongle_status()
@@ -1453,6 +1504,7 @@ class BrickSDR:
         self.adsb.stop()
         self.meshcore.stop()
         self.ext_stop_all()
+        self.identifier.stop()
         self.scanner.stop()
         self.stop_stream()
         self.recorder.stop()
@@ -1494,6 +1546,8 @@ class BrickSDR:
             if frame is not None:
                 self.show_text(self.ext_info()["title"] + " frame",
                                self.ext_detail_lines(frame))
+        elif self.state == "identify":
+            self.open_identifier_suggestion()
         elif self.state == "contacts":
             items = self.contacts_visible()
             center = None
@@ -1568,6 +1622,9 @@ class BrickSDR:
         elif self.state == "menu":
             self.state = "waterfall"
             self.start_stream(delay=0.05)
+        elif self.state == "identify":
+            self.identifier.stop()      # cancel capture / leave result
+            self.state = "menu"         # back to the Tools group list
         elif self.state in ("running", "decoder", "adsb", "meshcore",
                             "extdecoder"):
             self.cancel_job()
@@ -1919,6 +1976,8 @@ class BrickSDR:
             ui.draw_contacts(self)
         elif self.state == "help":
             ui.draw_help(self)
+        elif self.state == "identify":
+            ui.draw_identify(self)
 
     def run(self):
         atexit.register(self.cleanup)
@@ -1927,7 +1986,10 @@ class BrickSDR:
                 signal.signal(sig, lambda *_: setattr(self, "running", False))
             except (ValueError, OSError):
                 pass
-        self.start_stream(delay=0.0)
+        if self.state == "waterfall":
+            self.start_stream(delay=0.0)
+        # starting in the tile menu: silent, dongle untouched
+        # until B (waterfall) or a menu choice needs it
         clock = pygame.time.Clock()
         last_sig = None
         last_draw_at = 0.0
