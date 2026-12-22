@@ -73,13 +73,24 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   TPMS (191 protocols), frames as a readable list.
 - **MeshCore decoder** — live LoRa frame list on 869.618 MHz
   (SF8 / BW 62.5 kHz / CR 4/8, private sync word 0x12): packet type,
-  route, hop count and path hashes, length, SNR, level and CFO.
+  route, hop count and path, length, SNR, level and CFO.
   Adverts show the node name and type; channel and direct-message
   payloads are encrypted, so only their metadata is shown. The DSP
   (preamble detection, CFO/STO synchronization, dechirp/FFT,
   deinterleave, Hamming, dewhitening, CRC-16) runs in the C helper
   `bin/bricksdr_meshcore` fed by `rtl_sdr` at 250 kS/s; L1/R1 adjusts
-  gain, B returns to the menu.
+  gain, A opens contacts, B returns to the menu.
+- **MeshCore contacts** — with a local `meshcore-contacts.json` in
+  the app folder, sender/destination/path hashes on the decoder
+  screen resolve to node names with type and distance/position
+  where known (ambiguous 1-byte hashes are labelled as such, never
+  guessed). The contacts screen (menu, or A in the decoder) lists
+  the nodes with a companion/repeater/room/sensor filter, name or
+  recent-first sort, and details for the selected node. The contact
+  file is your own network data: it is gitignored and never ships
+  in this repo — see `meshcore-contacts.example.json` for the
+  format and `tools/export_meshcore_contacts.py` to generate it
+  from a MeshCore service `contacts.json`.
 - **Band presets** in the menu: CB channel 20 AM 27.205 (edge of the R820T
   range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
   and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
@@ -106,6 +117,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | B (short) | marker on the waterfall / back from screens (never closes the app) |
 | B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
 | A | menu: favorites, band presets, tools, squelch, waterfall speed, help |
+| A (MeshCore decoder) | contacts: D-pad left/right filter, up/down select, X sort, B back |
 | START | add current frequency to favorites |
 | MENU | record audio to WAV (press again to stop) |
 | SELECT | pause waterfall and audio (SELECT again resumes) |
@@ -165,6 +177,7 @@ bricksdr/            app package (modular, no monolith)
   rds.py             RDS display from the C helper
   adsb.py            ADS-B / Mode S decoder
   meshcore.py        MeshCore packet metadata + decoder pipeline
+  contacts.py        MeshCore contact book (local JSON, name lookup)
   procs.py           safe starting/killing of rtl_* processes
   ui.py              pygame screen drawing (SDR# style)
   app.py             main loop, states, buttons

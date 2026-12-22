@@ -9,6 +9,7 @@ L1=8 R1=9 Menu=12 Start=13 Select=14, D-pad = hat.
 """
 import math
 import time
+from datetime import datetime
 
 import pygame
 
@@ -19,6 +20,7 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      WF_ROW_HEIGHTS,
                      fmt_bandwidth, fmt_freq, fmt_span, fmt_squelch,
                      fmt_step)
+from .contacts import CONTACT_FILTERS, CONTACT_TYPES
 
 
 class _CachedFont:
@@ -833,13 +835,16 @@ def draw_meshcore(app):
     draw_header(app, "MeshCore decoder 869.618 MHz")
     s, f = app.screen, app.fonts
     dec = app.meshcore
+    n_contacts = len(app.contacts) if getattr(app, "contacts", None) \
+        else 0
     stat = ("Listening: %d s    Frames: %d    CRC fail: %d    "
-            "Preambles: %d    Gain: %.1f dB"
+            "Preambles: %d    Gain: %.1f dB    Contacts: %d"
             % (dec.elapsed, dec.count, dec.crc_fail, dec.preambles,
-               dec.gain_db))
-    s.blit(f.md.render(stat, True, ACCENT), (36, 80))
+               dec.gain_db, n_contacts))
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72, ACCENT)[0],
+           (36, 80))
     s.blit(fit_text([f.sm, f.mono_sm],
-                    "SF8/BW62.5/CR4/8 — adverts show node name; "
+                    "SF8/BW62.5/CR4/8 — names from contacts; "
                     "channel/DM encrypted (metadata only)",
                     app.W - 72, MUTED)[0], (36, 112))
     if dec.error:
@@ -856,29 +861,38 @@ def draw_meshcore(app):
             "a node or wait for an advert/relay copy.", True, MUTED),
             (48, 242))
     y = 148
-    for frame in reversed(dec.frames[-7:]):
-        if y > app.H - 120:
+    for frame in reversed(dec.frames[-6:]):
+        if y > app.H - 140:
             break
-        rect = pygame.Rect(36, y, app.W - 72, 66)
+        rect = pygame.Rect(36, y, app.W - 72, 84)
         pygame.draw.rect(s, PANEL, rect, border_radius=5)
         pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
         bar = GREEN if frame["crc_ok"] else RED
-        pygame.draw.rect(s, bar, (36, y, 6, 66))
+        pygame.draw.rect(s, bar, (36, y, 6, 84))
         title = "%s   %s   %s" % (frame["when"], frame["title"],
                                   frame["route"])
         if frame["title"] != frame["type"]:
             title = "%s   %s   %s · %s" % (
                 frame["when"], frame["title"], frame["type"],
                 frame["route"])
+        sender = frame.get("sender_label") or ""
+        dest = frame.get("dest_label") or ""
+        if sender and dest and sender not in title:
+            title += "   %s -> %s" % (sender, dest)
         if not frame["crc_ok"]:
             title += "   CRC FAIL"
-        s.blit(fit_text([f.md], title, app.W - 72 - 48,
+        s.blit(fit_text([f.md, f.sm], title, app.W - 72 - 48,
                         TEXT if frame["crc_ok"] else ORANGE)[0],
                (60, y + 6))
-        parts = ["%d hops" % frame["hops"]]
-        if frame["path"]:
-            parts.append("→".join(frame["path"]))
-        parts.append("%dB" % frame["len"])
+        # line 2: path with node names; line 3: metrics + detail,
+        # so a long path never pushes SNR/CFO off the card
+        labels = frame.get("path_labels") or frame["path"]
+        path_line = "%d hops" % frame["hops"]
+        if labels:
+            path_line += "  via " + " > ".join(labels)
+        s.blit(fit_text(f.footer, path_line, app.W - 72 - 48,
+                        MUTED)[0], (60, y + 36))
+        parts = ["%dB" % frame["len"]]
         if frame.get("snr_db") is not None:
             parts.append("SNR %.1f" % frame["snr_db"])
         if frame.get("level_dbfs") is not None:
@@ -888,9 +902,108 @@ def draw_meshcore(app):
         if frame["detail"]:
             parts.append(frame["detail"].replace("  ", " "))
         s.blit(fit_text(f.footer, "  ".join(parts),
-                        app.W - 72 - 48, MUTED)[0], (60, y + 38))
-        y += 76
-    draw_footer(app, "[L1/R1] gain  [B] stop, back to menu  [SEL+START] exit")
+                        app.W - 72 - 48, MUTED)[0], (60, y + 58))
+        y += 94
+    draw_footer(app, "[A] contacts  [L1/R1] gain  [B] back to menu  "
+                     "[SEL+START] exit")
+    flip()
+
+
+def _fmt_advert(ts):
+    if not ts:
+        return "advert: never"
+    try:
+        return "advert " + datetime.fromtimestamp(ts).strftime(
+            "%Y-%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "advert: ?"
+
+
+def draw_contacts(app):
+    """MeshCore contacts: filter by type, scroll, selected node
+    details (type, key, position/distance, last advert)."""
+    draw_header(app, "MeshCore contacts")
+    s, f = app.screen, app.fonts
+    book = app.contacts
+    counts = book.counts()
+    sort_name = "recent first" if app.contacts_recent else "name A-Z"
+    stat = "Contacts: %d    companion %d · repeater %d · room %d" \
+           " · sensor %d    sort: %s" % (
+               len(book), counts.get(1, 0), counts.get(2, 0),
+               counts.get(3, 0), counts.get(4, 0), sort_name)
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72, ACCENT)[0],
+           (36, 80))
+    # filter tabs
+    x = 36
+    for idx, (ctype, label) in enumerate(CONTACT_FILTERS):
+        n = len(book) if ctype is None else counts.get(ctype, 0)
+        text = "%s %d" % (label, n)
+        t = f.value_sm.render(text, True,
+                              TEXT if idx == app.contacts_filter
+                              else MUTED)
+        w = t.get_width() + 24
+        rect = pygame.Rect(x, 116, w, 34)
+        pygame.draw.rect(s, PANEL_SEL if idx == app.contacts_filter
+                         else PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        s.blit(t, (x + 12, 122))
+        x += w + 10
+    items = app.contacts_visible()
+    if not items:
+        msg = ("No contacts loaded — put meshcore-contacts.json "
+               "in the app folder" if not len(book)
+               else "No contacts of this type")
+        s.blit(fit_text([f.lg, f.md], msg, app.W - 96, MUTED)[0],
+               (48, 200))
+        if book.error:
+            s.blit(f.sm.render(book.error, True, ORANGE), (48, 248))
+        draw_footer(app, "[D-pad] filter  [B] back  [SEL+START] exit")
+        flip()
+        return
+    sel = max(0, min(len(items) - 1, app.contacts_sel))
+    rows = 9
+    start = max(0, min(sel - rows // 2, len(items) - rows))
+    start = max(0, start)
+    y = 162
+    for i in range(start, min(len(items), start + rows)):
+        c = items[i]
+        rect = pygame.Rect(36, y, app.W - 72, 40)
+        pygame.draw.rect(s, PANEL_SEL if i == sel else PANEL, rect,
+                         border_radius=5)
+        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        dist = book.distance_km(c)
+        right = CONTACT_TYPES.get(c["type"], "type %d" % c["type"])
+        right += "  %s" % c["key"][:8]
+        if dist is not None:
+            right += "  %.1f km" % dist if dist >= 1 else \
+                "  %d m" % round(dist * 1000)
+        right += "  " + (_fmt_advert(c["last_advert"])[7:]
+                         if c["last_advert"] else "never")
+        rt = f.mono_sm.render(right, True,
+                              TEXT if i == sel else MUTED)
+        s.blit(rt, (rect.right - rt.get_width() - 14, y + 10))
+        name_w = rect.width - rt.get_width() - 44
+        s.blit(fit_text([f.md, f.sm], c["name"], name_w,
+                        TEXT)[0], (56, y + 7))
+        y += 46
+    # selected node details
+    c = items[sel]
+    box = pygame.Rect(36, app.H - 46 - 104, app.W - 72, 92)
+    pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+    pygame.draw.rect(s, ACCENT, box, 1, border_radius=5)
+    s.blit(fit_text([f.lg, f.md], c["name"], box.width - 40,
+                    TEXT)[0], (box.x + 20, box.y + 8))
+    bits = [book.describe(c), "key %s" % c["key"][:16],
+            _fmt_advert(c["last_advert"])]
+    if c["lat"] is not None:
+        bits.append("%.5f, %.5f" % (c["lat"], c["lon"]))
+    if book.origin and book.distance_km(c) is not None:
+        bits.append("from %s" % book.origin["name"])
+    s.blit(fit_text(f.footer, "   ".join(bits), box.width - 40,
+                    MUTED)[0], (box.x + 20, box.y + 54))
+    draw_footer(app, "[D-pad up/down] select  [left/right] filter  "
+                     "[X] sort  [L1/R1] page  [B] back  "
+                     "[SEL+START] exit")
     flip()
 
 
@@ -1056,6 +1169,7 @@ HELP_ROWS = [
     ("B (short)", "marker on the waterfall / back (never exits)"),
     ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
     ("A", "menu: favorites, presets, tools, squelch, speed, help"),
+    ("A (MeshCore)", "contacts: left/right filter, up/down select, X sort"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
@@ -1079,6 +1193,6 @@ def draw_help(app):
         d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
                             TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 36
+        y += 33
     draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()

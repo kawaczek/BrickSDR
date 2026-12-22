@@ -53,8 +53,11 @@ MENU_FUNCS = [
      "desc": "Mode S aircraft: callsign, altitude, speed, position",
      "kind": "adsb"},
     {"id": "meshcore_decoder", "title": "MeshCore decoder 869.618",
-     "desc": "LoRa SF8/BW62.5 frames live: type, hops, path, SNR",
+     "desc": "LoRa SF8/BW62.5 frames live: names, type, hops, path, SNR",
      "kind": "meshcore"},
+    {"id": "meshcore_contacts", "title": "MeshCore contacts",
+     "desc": "local contact list: filter companion/repeater/room, "
+             "node details", "kind": "contacts"},
     {"id": "meshcore", "title": "MeshCore scan 869.3–869.9",
      "desc": "rtl_power 60 s, peak-hold spectrum", "kind": "scan",
      "args": ["-f", "869.3M:869.9M:1k", "-g", "40", "-i", "5", "-e", "60"],

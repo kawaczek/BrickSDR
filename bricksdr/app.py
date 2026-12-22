@@ -42,7 +42,11 @@ Controls (Trimui Brick / Knulli):
     D-pad left/right manually previous/next, B stop on current,
     A menu
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
-  MeshCore decoder (menu): LoRa SF8 frames 869.618 MHz, L1/R1 gain, B menu
+  MeshCore decoder (menu): LoRa SF8 frames 869.618 MHz, L1/R1 gain,
+    A contacts (names from local meshcore-contacts.json), B menu
+  MeshCore contacts (menu / A in decoder): D-pad up/down select,
+    left/right filter companion/repeater/room/sensor, X sort
+    name/recent, L1/R1 page, B back
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
 Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step (hold Q=waterfall
@@ -76,6 +80,7 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
                      dongle_usb_speed, fmt_squelch, tool_env,
                      zoom_spans_for_speed)
 from .adsb import AdsbDecoder
+from .contacts import CONTACT_FILTERS, ContactBook
 from .decoder433 import Decoder433
 from .meshcore import MeshcoreDecoder
 from .demod import AudioDemod, helper_available
@@ -117,7 +122,7 @@ class BrickSDR:
             self.W, self.H = w, h
         self.fonts = ui.Fonts()
         self.running = True
-        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore
+        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore|contacts|help
         self.dongle_ok, self.dongle_txt = dongle_status()
 
         # SDR
@@ -158,7 +163,12 @@ class BrickSDR:
         self.audio = AudioDemod()    # fallback only, without the C helper
         self.decoder = Decoder433()
         self.adsb = AdsbDecoder()
-        self.meshcore = MeshcoreDecoder()
+        self.contacts = ContactBook()
+        self.contacts_filter = 0     # index into CONTACT_FILTERS
+        self.contacts_sel = 0
+        self.contacts_recent = False  # sort: name A-Z / recent first
+        self.contacts_return = "menu"
+        self.meshcore = MeshcoreDecoder(self.contacts)
         self.scanner = FavoriteScanner()
 
         # Favorites (Frequency Manager) + toast message
@@ -729,6 +739,30 @@ class BrickSDR:
             self.toast("Deleted from Favorites: %s" % entry["name"])
         self._clamp_menu_sel()
 
+    # ---------- MeshCore contacts ----------
+    def contacts_visible(self):
+        ctype = CONTACT_FILTERS[self.contacts_filter][0]
+        return self.contacts.filtered(ctype, self.contacts_recent)
+
+    def open_contacts(self, return_to):
+        self.contacts.reload()
+        self.contacts_return = return_to
+        items = self.contacts_visible()
+        self.contacts_sel = max(
+            0, min(self.contacts_sel, len(items) - 1)) if items else 0
+        self.state = "contacts"
+
+    def contacts_nav(self, dx, dy):
+        if dx:
+            self.contacts_filter = (self.contacts_filter + dx) \
+                % len(CONTACT_FILTERS)
+            self.contacts_sel = 0
+        elif dy:
+            items = self.contacts_visible()
+            if items:
+                self.contacts_sel = max(
+                    0, min(len(items) - 1, self.contacts_sel - dy))
+
     # ---------- stream: waterfall + audio from a single IQ ----------
     def start_stream(self, delay=0.4):
         """Request a stream (re)start after debounce; does not block the UI.
@@ -945,6 +979,9 @@ class BrickSDR:
         if item["kind"] == "help":
             self.state = "help"
             return
+        if item["kind"] == "contacts":
+            self.open_contacts("menu")
+            return
         if item["kind"] in ("preset", "favorite"):
             self.scanner.stop()
             self.apply_tuning_item(item)
@@ -1112,6 +1149,9 @@ class BrickSDR:
         elif self.state == "menu":
             self._clamp_menu_sel()
             self.start_job(self.menu_items()[self.menu_sel])
+        elif self.state == "meshcore":
+            # contacts over the live decoder; frames keep arriving
+            self.open_contacts("meshcore")
 
     def on_back(self):        # B: marker/back, NEVER exits the app
         if self.zoom_edit:
@@ -1122,6 +1162,8 @@ class BrickSDR:
             self.exit_squelch_edit()
         elif self.state == "help":
             self.state = "menu"
+        elif self.state == "contacts":
+            self.state = self.contacts_return
         elif self.state == "waterfall" and self.scanner.active:
             self.scanner.stop()         # B stops the scanner on the current one
             item = self.scanner.current()
@@ -1204,6 +1246,8 @@ class BrickSDR:
                 # up/down changes the underlined digit's value
                 # up/down (with carry)
                 self.tune(dy * step)
+        elif self.state == "contacts":
+            self.contacts_nav(dx, dy)
         elif self.state == "menu" and dy:
             # menu takes priority: up/down navigates the list, not the
             # digit; section headers are skipped
@@ -1231,6 +1275,15 @@ class BrickSDR:
                 self.toggle_recording()
         elif self.state == "menu" and btn == 6:
             self.delete_selected_favorite()   # X deletes the favorite from the list
+        elif self.state == "contacts" and btn == 6:
+            self.contacts_recent = not self.contacts_recent
+            self.contacts_sel = 0
+        elif self.state == "contacts" and btn in (8, 9):
+            items = self.contacts_visible()
+            if items:
+                self.contacts_sel = max(
+                    0, min(len(items) - 1,
+                           self.contacts_sel + (9 if btn == 9 else -9)))
         elif self.state in ("adsb", "meshcore") and btn in (8, 9):
             # L1/R1 decoder gain (restarts the decoder pipeline)
             self.gain_idx = max(0, min(len(GAINS) - 1,
@@ -1385,7 +1438,8 @@ class BrickSDR:
             self.recorder.active, int(self.recorder.elapsed),
             self.fav_msg, time.time() < self.fav_msg_until,
             self.squelch_edit, self.zoom_edit, self.wf_speed_edit,
-            self.menu_sel,
+            self.menu_sel, self.contacts_sel, self.contacts_filter,
+            self.contacts_recent, len(self.contacts),
             rds.ps, rds.rt, rds.pi, rds.pty,
             wf.sample_rate, wf.view_span, round(wf.fps),
             len(self.favorites.items),
@@ -1408,6 +1462,8 @@ class BrickSDR:
             ui.draw_adsb(self)
         elif self.state == "meshcore":
             ui.draw_meshcore(self)
+        elif self.state == "contacts":
+            ui.draw_contacts(self)
         elif self.state == "help":
             ui.draw_help(self)
 
@@ -1455,7 +1511,8 @@ class BrickSDR:
                 # tuning, overlay...) or every 250 ms as a heartbeat.
                 # Streaming screens (decoder/ADS-B/job) always draw.
                 now = time.time()
-                if self.state in ("waterfall", "menu", "help") \
+                if self.state in ("waterfall", "menu", "help",
+                                  "contacts") \
                         and not had_event:
                     sig = self._draw_signature()
                     if sig == last_sig and now - last_draw_at < 0.25:

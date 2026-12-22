@@ -1,0 +1,1 @@
+{"contacts":[{"key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","last_advert":0,"lat":null,"lon":null,"name":"Example companion","type":1},{"key":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","last_advert":0,"lat":52.73,"lon":15.25,"name":"Example repeater","type":2}],"origin":{"lat":52.7234,"lon":15.2451,"name":"home repeater"}}

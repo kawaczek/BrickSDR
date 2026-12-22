@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 wyniki/
 ulubione.json
+favorites.json
+state.json
+recordings/
+meshcore-contacts.json
 bricksdr.log
 *.csv
 .DS_Store

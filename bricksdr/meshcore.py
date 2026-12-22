@@ -8,7 +8,11 @@ the private sync word 0x12, and prints one JSON line per frame.
 Here we run that pipeline and parse the MeshCore packet metadata:
 route type, payload type, path hops/hashes, and for ADVERT the
 node name/type.  Channel and direct messages are encrypted — the
-screen shows their metadata only, never invented content.
+screen shows their metadata only, never invented content.  With a
+ContactBook (contacts.py, local meshcore-contacts.json) sender,
+destination and path hashes resolve to node names where the hash
+is unambiguous; 1-byte dest/src hashes often are not, and then
+the label says so ("73 x4") instead of guessing.
 
 Packet format (MeshCore v1): [header][transport codes?]
 [path_length][path][payload]; header = 0bVVPPPPRR (version,
@@ -35,25 +39,25 @@ PAYLOAD_NAMES = {0: "REQ", 1: "RESPONSE", 2: "TXT_MSG", 3: "ACK",
                  4: "ADVERT", 5: "GRP_TXT", 6: "GRP_DATA",
                  7: "ANON_REQ", 8: "PATH", 9: "TRACE",
                  10: "MULTIPART", 11: "CONTROL", 15: "RAW_CUSTOM"}
-NODE_TYPES = {0: "node", 1: "chat", 2: "repeater", 3: "room",
+NODE_TYPES = {0: "node", 1: "companion", 2: "repeater", 3: "room",
               4: "sensor"}
 
 
 def _parse_advert(payload):
-    """ADVERT payload -> (title detail, info detail) or None."""
+    """ADVERT payload -> dict(pubkey, name, node_type, lat, lon)
+    or None."""
     if len(payload) < 100:
         return None
-    pubkey = payload[:32].hex()
-    detail = "key %s…" % pubkey[:8]
-    name = ""
-    node_type = ""
+    out = {"pubkey": payload[:32].hex(), "name": "",
+           "node_type": "", "lat": None, "lon": None}
     if len(payload) > 100:
         flags = payload[100]
-        node_type = NODE_TYPES.get(flags & 0x0F, "type %d" % (flags & 0x0F))
+        out["node_type"] = NODE_TYPES.get(
+            flags & 0x0F, "type %d" % (flags & 0x0F))
         pos = 101
         if flags & 0x10 and pos + 8 <= len(payload):
             lat, lon = struct.unpack_from("<ii", payload, pos)
-            detail += "  %.5f, %.5f" % (lat / 1e6, lon / 1e6)
+            out["lat"], out["lon"] = lat / 1e6, lon / 1e6
             pos += 8
         if flags & 0x20:
             pos += 2
@@ -61,17 +65,26 @@ def _parse_advert(payload):
             pos += 2
         if flags & 0x80 and pos < len(payload):
             name = payload[pos:].decode("utf-8", "replace").strip()
-    title = name or ("advert %s" % pubkey[:8])
-    if node_type:
-        title += "  (%s)" % node_type
-    return title, detail
+            # no emoji glyphs in the Brick font: drop tofu ranges
+            out["name"] = " ".join("".join(
+                c for c in name
+                if (ord(c) < 0x2600 or 0x27C0 <= ord(c) < 0x1F000)
+                and not 0xFE00 <= ord(c) <= 0xFE0F
+                and ord(c) != 0x200D).split())
+    return out
 
 
-def parse_packet(data):
-    """Raw MeshCore packet bytes -> metadata dict (never raises)."""
+def parse_packet(data, contacts=None):
+    """Raw MeshCore packet bytes -> metadata dict (never raises).
+
+    With a ContactBook, sender/destination/path hashes resolve to
+    node names (sender_label/dest_label/path_labels); ambiguous
+    1-byte hashes stay labelled as such, never guessed."""
     out = {"route": "?", "type": "?", "version": 0, "hops": 0,
-           "hash_size": 1, "path": [], "payload_len": 0,
-           "title": "packet", "detail": "", "transport": None}
+           "hash_size": 1, "path": [], "path_labels": [],
+           "payload_len": 0, "title": "packet", "detail": "",
+           "transport": None, "sender_label": "", "dest_label": "",
+           "sender_key": "", "dest_hash": "", "src_hash": ""}
     if not data:
         return out
     header = data[0]
@@ -102,26 +115,88 @@ def parse_packet(data):
     pos += path_bytes
     out["path"] = [path[i:i + hash_size].hex()
                    for i in range(0, len(path), hash_size)]
+    # path hops are relay nodes: repeaters (rooms can relay too)
+    if contacts is not None and len(contacts):
+        out["path_labels"] = [contacts.label(h, types=(2, 3))
+                              for h in out["path"]]
+    else:
+        out["path_labels"] = list(out["path"])
     payload = data[pos:]
     out["payload_len"] = len(payload)
+
+    def label(prefix, types=None):
+        if contacts is not None and len(contacts):
+            return contacts.label(prefix, types=types)
+        return prefix
+
+    def describe(prefix, types=None):
+        """' (repeater, 1.2 km)' for a uniquely resolved contact."""
+        if contacts is None or not len(contacts):
+            return ""
+        contact, _n = contacts.resolve(prefix, types=types)
+        return " (%s)" % contacts.describe(contact) if contact else ""
+
+    def ambiguous(prefix, what):
+        """'dest: gorzow / DSW Repeater' when a 1-byte hash
+        matches several contacts (nearest first), else ''."""
+        if contacts is None or not len(contacts):
+            return ""
+        found = contacts.candidates(prefix)
+        if len(found) < 2:
+            return ""
+        return "%s: %s" % (what, " / ".join(c["name"]
+                                            for c in found[:4]))
 
     title = out["type"]
     detail_parts = []
     if ptype == 4:
         advert = _parse_advert(payload)
         if advert:
-            title, detail = advert
+            out["sender_key"] = advert["pubkey"]
+            contact = None
+            if contacts is not None and len(contacts):
+                contact, _n = contacts.resolve(advert["pubkey"])
+            name = advert["name"] or (contact["name"] if contact
+                                      else "")
+            out["sender_label"] = name or advert["pubkey"][:8]
+            title = out["sender_label"]
+            if advert["node_type"]:
+                title += "  (%s)" % advert["node_type"]
+            detail = "key %s" % advert["pubkey"][:8]
+            if contact is not None:
+                detail += "  " + contacts.describe(contact)
+            elif advert["lat"] is not None:
+                detail += "  %.5f, %.5f" % (advert["lat"],
+                                             advert["lon"])
             detail_parts.append(detail)
     elif ptype in (0, 1, 2, 8) and len(payload) >= 2:
-        # REQ/RESPONSE/TXT_MSG/PATH: dest + src hash, then MAC + cipher
-        detail_parts.append("dest %02x  src %02x  enc"
-                            % (payload[0], payload[1]))
-    elif ptype == 5 and len(payload) >= 1:
-        detail_parts.append("channel %02x  enc" % payload[0])
-    elif ptype == 6 and len(payload) >= 1:
+        # REQ/RESPONSE/TXT_MSG/PATH: dest + src 1-byte key hashes,
+        # then MAC + cipher. 1 byte often matches several contacts.
+        out["dest_hash"] = "%02x" % payload[0]
+        out["src_hash"] = "%02x" % payload[1]
+        out["dest_label"] = label(out["dest_hash"])
+        out["sender_label"] = label(out["src_hash"])
+        bits = [b for b in (ambiguous(out["src_hash"], "src"),
+                            ambiguous(out["dest_hash"], "dest"))
+                if b]
+        detail_parts.append(" · ".join(bits + ["enc"]))
+    elif ptype in (5, 6) and len(payload) >= 1:
         detail_parts.append("channel %02x  enc" % payload[0])
     elif ptype == 7 and len(payload) >= 1:
-        detail_parts.append("dest %02x  enc" % payload[0])
+        # ANON_REQ: dest hash, then the sender's full public key
+        # (so a node not in the contact list can still be answered)
+        out["dest_hash"] = "%02x" % payload[0]
+        out["dest_label"] = label(out["dest_hash"])
+        if len(payload) >= 33:
+            out["sender_key"] = payload[1:33].hex()
+            out["sender_label"] = label(out["sender_key"])
+            bits = [b for b in (describe(out["sender_key"]).strip(" ()"),
+                                describe(out["dest_hash"]).strip(" ()"),
+                                ambiguous(out["dest_hash"], "dest"))
+                    if b]
+            detail_parts.append(" · ".join(bits + ["enc"]))
+        else:
+            detail_parts.append("dest %s  enc" % out["dest_label"])
     elif ptype == 3:
         detail_parts.append("ack %s" % payload[:4].hex())
     if out["transport"]:
@@ -134,7 +209,8 @@ def parse_packet(data):
 class MeshcoreDecoder:
     """rtl_sdr -> bricksdr_meshcore pipeline -> frame list."""
 
-    def __init__(self):
+    def __init__(self, contacts=None):
+        self.contacts = contacts   # ContactBook or None
         self.rtl = None
         self.helper = None
         self.thread = None
@@ -158,6 +234,8 @@ class MeshcoreDecoder:
 
     def start(self, gain_db=40.2):
         self.stop()
+        if self.contacts is not None:
+            self.contacts.reload()   # pick up a refreshed export
         self.gain_db = gain_db
         self.frames = []
         self.count = 0
@@ -232,7 +310,7 @@ class MeshcoreDecoder:
                     data = bytes.fromhex(ev.get("hex", ""))
                 except ValueError:
                     continue
-                frame = parse_packet(data)
+                frame = parse_packet(data, self.contacts)
                 frame.update({
                     "when": datetime.now().strftime("%H:%M:%S"),
                     "crc_ok": bool(ev.get("crc_ok")),

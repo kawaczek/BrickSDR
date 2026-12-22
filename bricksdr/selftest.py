@@ -516,19 +516,54 @@ def run_selftest(app):
     # flood path with 2-byte hashes, encrypted REQ) + frame list
     # screen.  The DSP itself is verified by feeding synthetic and
     # recorded IQ to bin/bricksdr_meshcore (CRC-ok frames).
+    import json as _mc_json
     import struct as _mc_struct
+    from .contacts import ContactBook as _ContactBook
     from .meshcore import parse_packet as _mc_parse
+    # synthetic contact book: own companion by key prefix only,
+    # a room, a repeater with position (also the distance origin)
+    with open("/tmp/bricksdr-selftest-contacts.json", "w") as _f:
+        _mc_json.dump({
+            "origin": {"name": "FG-ZAW01-RPT", "lat": 52.7234,
+                       "lon": 15.2451},
+            "contacts": [
+                {"name": "Leszy", "type": 1, "key": "7383deda",
+                 "lat": None, "lon": None, "last_advert": 0},
+                {"name": "gorzow", "type": 3,
+                 "key": "99cbab78" + "00" * 28,
+                 "lat": 52.7225, "lon": 15.2429,
+                 "last_advert": 1766400000},
+                {"name": "FG-ZAW01-RPT", "type": 2,
+                 "key": "839ab2a4" + "11" * 28,
+                 "lat": 52.7234, "lon": 15.2451,
+                 "last_advert": 1766400000},
+                {"name": "kawak", "type": 1,
+                 "key": "721972b4" + "22" * 28,
+                 "lat": None, "lon": None,
+                 "last_advert": 1766400000},
+            ]}, _f)
+    app.contacts = _ContactBook("/tmp/bricksdr-selftest-contacts.json")
+    app.meshcore.contacts = app.contacts
     _adv_payload = (bytes(range(32)) +
                     _mc_struct.pack("<I", 1766400000) + bytes(64) +
                     bytes([0x82]) + b"FG-ZAW01-RPT")
-    _adv = _mc_parse(bytes([0x11, 0x80]) + _adv_payload)
+    _adv = _mc_parse(bytes([0x11, 0x80]) + _adv_payload, app.contacts)
     _req = _mc_parse(bytes.fromhex(
         "0145860d2021ee8cc528839a"
-        "b9559b54931915a87baed9a88371f68c0cdf60cd"))
+        "b9559b54931915a87baed9a88371f68c0cdf60cd"), app.contacts)
+    # ANON_REQ DIRECT: dest 0x99 (gorzow room), sender key Leszy
+    _anon = _mc_parse(
+        bytes([0x1E, 0x00, 0x99]) +
+        bytes.fromhex("7383deda8bb4" + "33" * 26) + bytes(32),
+        app.contacts)
     ok_mc_parse = ("FG-ZAW01-RPT" in _adv["title"] and
                    _adv["type"] == "ADVERT" and _adv["hops"] == 0 and
                    _req["type"] == "REQ" and _req["hops"] == 5 and
-                   _req["hash_size"] == 2 and len(_req["path"]) == 5)
+                   _req["hash_size"] == 2 and len(_req["path"]) == 5 and
+                   "FG-ZAW01-RPT" in _req["path_labels"] and
+                   _anon["type"] == "ANON_REQ" and
+                   _anon["sender_label"] == "Leszy" and
+                   _anon["dest_label"] == "gorzow")
     app.meshcore.started_at = time.time() - 65
     app.meshcore.count = 2
     app.meshcore.crc_fail = 1
@@ -539,8 +574,8 @@ def run_selftest(app):
              snr_db=17.7, level_dbfs=-22.7, cfo_hz=870, hex=""),
         dict(_req, when="19:40:22", crc_ok=True, len=32,
              snr_db=18.8, level_dbfs=-31.0, cfo_hz=675, hex=""),
-        dict(_req, when="19:41:03", crc_ok=False, len=32,
-             snr_db=4.2, level_dbfs=-48.0, cfo_hz=910, hex=""),
+        dict(_anon, when="19:45:09", crc_ok=True, len=69,
+             snr_db=16.5, level_dbfs=0.0, cfo_hz=877, hex=""),
     ]
     app.state = "meshcore"
     ui.draw_meshcore(app)
@@ -548,6 +583,23 @@ def run_selftest(app):
     print("selftest: meshcore parse=%s frames=%d "
           "-> /tmp/bricksdr-selftest-meshcore.png"
           % (ok_mc_parse, len(app.meshcore.frames)))
+    # contacts screen: A from the decoder, filter + scroll + sort,
+    # B back to the decoder
+    app.on_action()
+    ok_contacts = app.state == "contacts" and \
+        app.contacts_return == "meshcore" and len(app.contacts) == 4
+    app.on_nav(1, 0)                       # filter: companion
+    ok_contacts = ok_contacts and \
+        len(app.contacts_visible()) == 2
+    app.on_nav(0, -1)                      # select next
+    app.on_button(6)                       # X: recent first
+    ok_contacts = ok_contacts and app.contacts_recent
+    ui.draw_contacts(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-contacts.png")
+    app.on_back()
+    ok_contacts = ok_contacts and app.state == "meshcore"
+    print("selftest: contacts=%s -> /tmp/bricksdr-selftest-contacts.png"
+          % ok_contacts)
 
     # squelch + recording + state + S-meter (no dongle needed):
     # short Y cycles mode, hold Y opens squelch adjustment
