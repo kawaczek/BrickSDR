@@ -58,9 +58,9 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
-- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
+- **Last-settings memory** — frequency, bandwidth, gain, step digit,
   squelch, zoom, waterfall floor and waterfall speed are saved to
-  `state.json` and restored at startup.
+  `state.json` and restored at startup. The app always starts silent in SPECTRUM mode: the saved sound mode (WFM/NFM/AM) only returns when you press Y, so the radio never plays by itself.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on

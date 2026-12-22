@@ -33,9 +33,12 @@ Controls (Trimui Brick / Knulli):
   START add the current frequency to Favorites
   MENU record audio to WAV (recordings/, REC + time on screen;
     menu item too) — records what plays, across retunes
-  Last settings (freq/mode/bandwidth/gain/step/squelch/zoom/
+  Last settings (freq/bandwidth/gain/step/squelch/zoom/
     waterfall floor and speed) are restored at startup from
-    state.json; an S-meter (SNR in the channel) sits on the spectrum
+    state.json, but the app always starts silent in SPECTRUM
+    (mode off) — the saved sound mode only returns on the
+    first Y press, nothing plays without the user's action;
+    an S-meter (SNR in the channel) sits on the spectrum
   in the menu: Favorites section on top, X deletes the selected favorite
   RDS: in WFM the station name (PS) and RadioText below the frequency
   Favorites scanner (menu): silence 1.5 s / signal 6 s per entry,
@@ -317,6 +320,8 @@ class BrickSDR:
         self._dongle_next_check = 0.0
         self._spec_cache = None
         self._spec_cache_key = None
+        self._spec_lo = None        # smoothed spectrum dB scale
+        self._spec_hi = None        # (unsmoothed = trace jumps)
 
         os.makedirs(OUT_DIR, exist_ok=True)
         self._restore_state()
@@ -339,8 +344,14 @@ class BrickSDR:
         except (KeyError, TypeError, ValueError):
             pass
         if data.get("mode") in MODES:
-            self.mode_idx = MODES.index(data["mode"])
-            self.suggested_mode_idx = self.mode_idx or 1
+            # Silent start: never restore a sound mode into
+            # mode_idx, or the radio plays by itself right after
+            # startup (and after a deployment left the app
+            # running). The saved mode becomes the suggestion
+            # the first Y press turns on.
+            saved_idx = MODES.index(data["mode"])
+            self.mode_idx = 0
+            self.suggested_mode_idx = saved_idx or 1
         for attr, limit in (("gain_idx", len(GAINS)),
                             ("step_idx", len(STEPS))):
             try:
@@ -383,9 +394,15 @@ class BrickSDR:
         if not force and now - self._state_saved_at < 1.0:
             return
         self._state_saved_at = now
+        # In SPECTRUM (mode off, e.g. the silent startup) keep
+        # the last sound mode in the file, so the first-Y
+        # suggestion survives a spectrum-only session instead of
+        # being overwritten with "off" by the startup save.
+        saved_mode = MODES[self.mode_idx] if self.mode_idx \
+            else MODES[self.suggested_mode_idx]
         save_state(STATE_PATH, {
             "freq": self.freq,
-            "mode": MODES[self.mode_idx],
+            "mode": saved_mode,
             "gain_idx": self.gain_idx,
             "step_idx": self.step_idx,
             "bandwidth_idx": dict(self.bandwidth_idx),
@@ -555,6 +572,10 @@ class BrickSDR:
             self.mode_idx = self.suggested_mode_idx
         else:
             self.mode_idx = (self.mode_idx + 1) % len(MODES)
+        if self.mode_idx:
+            # remember the last sound mode: it is what the next
+            # silent startup suggests on the first Y press
+            self.suggested_mode_idx = self.mode_idx
         self.retune(delay=0.15)
 
     def y_press(self, now=None):

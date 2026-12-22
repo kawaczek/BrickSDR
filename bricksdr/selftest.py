@@ -907,6 +907,23 @@ def run_selftest(app):
     ok_state = saved.get("freq") == 446_006_250 \
         and saved.get("mode") == "NFM" and saved.get("gain_idx") == 20 \
         and saved.get("squelch_idx", {}).get("NFM") == 5
+    # silent startup: restoring a saved sound mode must land in
+    # SPECTRUM (off) with the saved mode as the first-Y
+    # suggestion — the radio must not play by itself at startup.
+    # Saving from spectrum keeps the suggestion in the file.
+    app.mode_idx = MODES.index("WFM")
+    app.suggested_mode_idx = MODES.index("WFM")
+    app.freq = 98_000_000
+    app._restore_state()
+    ok_silent = MODES[app.mode_idx] == "off" \
+        and MODES[app.suggested_mode_idx] == "NFM" \
+        and app.freq == 446_006_250
+    app.save_state_now(force=True)
+    ok_silent = ok_silent \
+        and load_state(STATE_PATH).get("mode") == "NFM"
+    app.cycle_mode()                      # first Y: sound on
+    ok_silent = ok_silent and MODES[app.mode_idx] == "NFM"
+    ok_state = ok_state and ok_silent
     del app.start_stream
     print("selftest: squelch hold-Y/menu/help=%s recording WAV=%s "
           "S-meter=%s (%s, SNR %.0f dB) state.json=%s "

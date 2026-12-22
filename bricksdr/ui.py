@@ -405,8 +405,20 @@ def draw_waterfall(app):
         noise = wf.display_noise_db
         if noise is None:
             noise = wf.noise_db or -60
-        lo = noise - 8
-        hi = lo + max(24.0, min(42.0, max(crop) - noise + 18))
+        # Smooth the dB scale: recomputing lo/hi from every line's
+        # noise/peak made the whole trace (and its labels) jump
+        # up and down several times a second. EMA like the
+        # waterfall span; a big step (retune to a loud band)
+        # still settles within about a second.
+        target_lo = noise - 8
+        target_hi = target_lo + max(
+            24.0, min(42.0, max(crop) - noise + 18))
+        if getattr(app, "_spec_lo", None) is None:
+            app._spec_lo, app._spec_hi = target_lo, target_hi
+        else:
+            app._spec_lo += (target_lo - app._spec_lo) * 0.12
+            app._spec_hi += (target_hi - app._spec_hi) * 0.12
+        lo, hi = app._spec_lo, app._spec_hi
         key = (wf.line_seq, width, sy1 - sy0, app.view_span_hz(),
                wf.sample_rate)
         if getattr(app, "_spec_cache_key", None) != key:
