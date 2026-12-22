@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+wyniki/
+ulubione.json
+bricksdr.log
+*.csv
+.DS_Store

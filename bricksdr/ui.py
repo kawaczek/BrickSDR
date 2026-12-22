@@ -1,0 +1,655 @@
+# -*- coding: utf-8 -*-
+"""BrickSDR — rysowanie ekranów (pygame) w stronę SDR# (SDRSharp):
+duży wyświetlacz częstotliwości z cyframi w okienkach, widmo z siatką
+i zaznaczonym pasmem kanału, wodospad, pasek narzędzi na dole.
+Czyste funkcje rysujące na stanie aplikacji; logika i wejście w app.py.
+
+Przyciski Trimui Brick / Knulli (z BrickMesh): A=5 B=4 X=6 Y=7
+L1=8 R1=9 Menu=12 Start=13 Select=14, D-pad = hat.
+"""
+import math
+import time
+
+import pygame
+
+from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
+                     DIGIT_DIM, FFT_N, GAINS, GREEN, GRID, MODES, MUTED,
+                     ORANGE, PANEL, PANEL_SEL, PEAK, RED, SELFTEST, SPEC_BG,
+                     STEPS, TEXT, TRACE, TRACE_FILL, fmt_bandwidth, fmt_freq,
+                     fmt_step)
+
+
+class Fonts:
+    def __init__(self):
+        self.title = pygame.font.SysFont("dejavusans", 34, bold=True)
+        self.lg = pygame.font.SysFont("dejavusans", 28, bold=True)
+        self.md = pygame.font.SysFont("dejavusans", 23)
+        self.sm = pygame.font.SysFont("dejavusans", 19)
+        self.mono = pygame.font.SysFont("dejavusansmono", 20)
+        self.mono_sm = pygame.font.SysFont("dejavusansmono", 16)
+        self.digit = pygame.font.SysFont("dejavusansmono", 42, bold=True)
+        self.label = pygame.font.SysFont("dejavusans", 14, bold=True)
+        self.value = pygame.font.SysFont("dejavusans", 21, bold=True)
+
+
+def flip():
+    if not SELFTEST:
+        pygame.display.flip()
+
+
+def draw_header(app, subtitle):
+    """Pasek narzędzi jak w SDR#: logo, tytuł ekranu, status dongla."""
+    s, f = app.screen, app.fonts
+    s.fill(BG)
+    pygame.draw.rect(s, PANEL, (0, 0, app.W, 64))
+    pygame.draw.line(s, ACCENT, (0, 64), (app.W, 64), 2)
+    t = f.title.render("BrickSDR", True, TEXT)
+    s.blit(t, (24, 13))
+    sub = f.md.render(subtitle, True, MUTED)
+    s.blit(sub, (24 + t.get_width() + 18, 20))
+    col = GREEN if app.dongle_ok else RED
+    d = f.sm.render(app.dongle_txt, True, col)
+    s.blit(d, (app.W - d.get_width() - 24, 22))
+
+
+def draw_footer(app, text):
+    """Dyskretny pasek pomocy przycisków na dole, jak pasek SDR#."""
+    s, f = app.screen, app.fonts
+    pygame.draw.rect(s, PANEL, (0, app.H - 46, app.W, 46))
+    pygame.draw.line(s, BORDER, (0, app.H - 46), (app.W, app.H - 46), 1)
+    s.blit(f.mono_sm.render(text, True, MUTED), (20, app.H - 33))
+
+
+def _wrap(text, width):
+    words, lines, cur = str(text).split(), [], ""
+    for w in words:
+        if len(cur) + len(w) + 1 > width and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = (cur + " " + w).strip()
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def draw_error_box(app, title, detail, hint):
+    """Wyraźny komunikat błędu na środku ekranu — nigdy pusta pustka."""
+    s, f = app.screen, app.fonts
+    box = pygame.Rect(96, 285, app.W - 192, 265)
+    pygame.draw.rect(s, (58, 26, 26), box, border_radius=8)
+    pygame.draw.rect(s, RED, box, 3, border_radius=8)
+    s.blit(f.lg.render(title, True, RED), (box.x + 28, box.y + 20))
+    y = box.y + 72
+    for line in _wrap(detail, 62)[:4]:
+        s.blit(f.md.render(line, True, TEXT), (box.x + 28, y))
+        y += 32
+    s.blit(f.sm.render(hint, True, ORANGE), (box.x + 28, box.bottom - 42))
+
+
+def _draw_freq_digits(app, x, y):
+    """Wyświetlacz częstotliwości jak w SDR#: cyfry w okienkach,
+    grupowane po trzy, aktywna cyfra (miejsce kroku) wyróżniona."""
+    s, f = app.screen, app.fonts
+    digits = str(int(app.freq)).rjust(9, "0")
+    step_place = int(round(math.log10(STEPS[app.step_idx])))
+    active = len(digits) - 1 - step_place
+    first_sig = next((i for i, c in enumerate(digits) if c != "0"),
+                     len(digits) - 1)
+    box_w, box_h, sep_w = 42, 64, 16
+    cx = x
+    for i, c in enumerate(digits):
+        if i and (len(digits) - i) % 3 == 0:
+            dot = f.digit.render(".", True, MUTED)
+            s.blit(dot, (cx + (sep_w - dot.get_width()) // 2, y + 8))
+            cx += sep_w
+        rect = pygame.Rect(cx, y, box_w, box_h)
+        if i == active:
+            pygame.draw.rect(s, (74, 44, 8), rect, border_radius=5)
+            pygame.draw.rect(s, ORANGE, rect, 2, border_radius=5)
+            # dosłowne podkreślenie aktywnej cyfry (przełącznik miejsca)
+            pygame.draw.line(s, ORANGE, (cx + 5, y + box_h - 7),
+                             (cx + box_w - 5, y + box_h - 7), 4)
+            col = (255, 220, 170)
+        else:
+            pygame.draw.rect(s, DIGIT_BG, rect, border_radius=5)
+            pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+            col = DIGIT_DIM if i < first_sig else TEXT
+        t = f.digit.render(c, True, col)
+        s.blit(t, (cx + (box_w - t.get_width()) // 2,
+                   y + (box_h - t.get_height()) // 2))
+        cx += box_w + 3
+    return cx
+
+
+def _info_box(app, x, y, w, label, value, value_col=TEXT):
+    s, f = app.screen, app.fonts
+    pygame.draw.rect(s, DIGIT_BG, (x, y, w, 46), border_radius=5)
+    pygame.draw.rect(s, BORDER, (x, y, w, 46), 1, border_radius=5)
+    s.blit(f.label.render(label, True, MUTED), (x + 10, y + 4))
+    s.blit(f.value.render(value, True, value_col), (x + 10, y + 19))
+
+
+def _draw_top_panel(app):
+    """Góra jak w SDR#: cyfry częstotliwości, tryby, pasmo/gain/krok,
+    status dongla i strumienia."""
+    s, f = app.screen, app.fonts
+    wf = app.waterfall
+    pygame.draw.rect(s, PANEL, (0, 0, app.W, 130))
+    pygame.draw.line(s, BORDER, (0, 130), (app.W, 130), 1)
+
+    _draw_freq_digits(app, 20, 16)
+    mode = MODES[app.mode_idx]
+    under = fmt_freq(app.freq)
+    if getattr(app, "marker_mode", False):
+        under += "   marker %s" % fmt_freq(app.marker_freq())
+    elif getattr(app, "is_current_favorite", None) \
+            and app.is_current_favorite():
+        under += "   * ulubiona"
+    rds = getattr(app.waterfall, "rds", None)
+    if mode == "WFM" and rds is not None:
+        if rds.ps:
+            # krótko, żeby nie nachodzić na status USB po prawej
+            under = "%s   RDS: %s" % (fmt_freq(app.freq), rds.ps)
+            if rds.pi:
+                under += "  PI %s" % rds.pi
+        else:
+            under = rds.status_text(app.current_bandwidth(mode))
+        s.blit(f.sm.render(under, True,
+                           ORANGE if getattr(app, "marker_mode", False)
+                           else (GREEN if rds.ps else MUTED)), (24, 92))
+        second = rds.rt or (("PTY: " + rds.pty_name)
+                            if rds.ps and rds.pty > 0 else "")
+        if second:
+            s.blit(f.mono_sm.render(second[:54], True, MUTED), (24, 112))
+    else:
+        s.blit(f.sm.render(under, True,
+                           ORANGE if getattr(app, "marker_mode", False)
+                           else MUTED), (24, 92))
+
+    rx, rw = 548, app.W - 548 - 20
+    labels = ["WIDMO", "WFM", "NFM", "AM"]
+    pill_w = (rw - 3 * 8) // 4
+    for i, lab in enumerate(labels):
+        rect = pygame.Rect(rx + i * (pill_w + 8), 14, pill_w, 38)
+        active = i == app.mode_idx
+        pygame.draw.rect(s, PANEL_SEL if active else DIGIT_BG, rect,
+                         border_radius=5)
+        pygame.draw.rect(s, ACCENT if active else BORDER, rect,
+                         2 if active else 1, border_radius=5)
+        t = f.value.render(lab, True, TEXT if active else MUTED)
+        s.blit(t, (rect.x + (pill_w - t.get_width()) // 2, 21))
+
+    bw_txt = fmt_bandwidth(app.current_bandwidth(mode)) \
+        if mode != "brak" else "—"
+    box_w = (rw - 2 * 8) // 3
+    _info_box(app, rx, 60, box_w, "PASMO [L2/R2]", bw_txt,
+              ACCENT if mode != "brak" else MUTED)
+    _info_box(app, rx + box_w + 8, 60, box_w, "GAIN [L1/R1]",
+              "%.1f dB" % GAINS[app.gain_idx])
+    _info_box(app, rx + 2 * (box_w + 8), 60, box_w, "KROK/CYFRA [X]",
+              fmt_step(STEPS[app.step_idx]))
+
+    # status: dongle + linie/s + pauza/strojenie/dźwięk
+    parts = []
+    if wf.fps:
+        parts.append("%.0f linii/s" % wf.fps)
+    if wf.paused:
+        parts.append("PAUZA")
+    if getattr(app, "tuning", False):
+        parts.append("strojenie…")
+    if mode != "brak":
+        parts.append("dźwięk %s" % mode)
+    if app.audio.status:
+        parts.append(app.audio.status)
+    col = GREEN if app.dongle_ok else RED
+    d = f.sm.render(app.dongle_txt, True, col)
+    s.blit(d, (rx, 108))
+    if parts:
+        t = f.sm.render(" · ".join(parts), True, MUTED)
+        s.blit(t, (app.W - 20 - t.get_width(), 108))
+
+
+def _channel_shading(app, x0, width, y0, y1):
+    """Półprzezroczysty prostokąt pasma kanału wokół środka (SDR#)."""
+    s = app.screen
+    wf = app.waterfall
+    mode = MODES[app.mode_idx]
+    if mode == "brak" or not wf.sample_rate:
+        return
+    bw_px = int(app.current_bandwidth(mode) / float(wf.sample_rate) * width)
+    bw_px = max(3, min(width, bw_px))
+    cx = x0 + width // 2
+    shade = pygame.Surface((bw_px, y1 - y0), pygame.SRCALPHA)
+    shade.fill(CHAN_FILL)
+    s.blit(shade, (cx - bw_px // 2, y0))
+    for xx in (cx - bw_px // 2, cx - bw_px // 2 + bw_px):
+        pygame.draw.line(s, ACCENT, (xx, y0), (xx, y1), 1)
+
+
+def draw_waterfall(app):
+    """Ekran główny w stronę SDR#: panel częstotliwości, widmo z siatką
+    i pasmem kanału, skala, wodospad, pasek pomocy."""
+    s, f = app.screen, app.fonts
+    wf = app.waterfall
+    s.fill(BG)
+    _draw_top_panel(app)
+
+    x0, x1 = 64, app.W - 20
+    width = x1 - x0
+    sy0, sy1 = 140, 306
+    pygame.draw.rect(s, SPEC_BG, (x0, sy0, width, sy1 - sy0))
+    # siatka widma: pionowe co 1/10 okna, poziome co 1/4 zakresu dB
+    for i in range(1, 10):
+        xx = x0 + width * i // 10
+        pygame.draw.line(s, GRID, (xx, sy0), (xx, sy1), 1)
+    for i in range(1, 4):
+        yy = sy0 + (sy1 - sy0) * i // 4
+        pygame.draw.line(s, GRID, (x0, yy), (x1, yy), 1)
+    pygame.draw.rect(s, BORDER, (x0, sy0, width, sy1 - sy0), 1)
+
+    lo = hi = None
+    if wf.spec_line:
+        line = wf.spec_line
+        lo = (wf.noise_db or -60) - 8
+        hi = lo + max(24.0, min(42.0,
+                                max(line) - (wf.noise_db or -60) + 18))
+        key = (wf.line_seq, width, sy1 - sy0)
+        if getattr(app, "_spec_cache_key", None) != key:
+            per = FFT_N / float(width)
+            pts = []
+            for x in range(width):
+                a = int(x * per)
+                b = max(a + 1, int((x + 1) * per))
+                v = max(line[a:b])
+                y = (sy1 - sy0) - (v - lo) / (hi - lo) * (sy1 - sy0)
+                pts.append((x, max(0, min(sy1 - sy0, y))))
+            panel = pygame.Surface((width, sy1 - sy0), pygame.SRCALPHA)
+            poly = [(0, sy1 - sy0)] + pts + [(width - 1, sy1 - sy0)]
+            pygame.draw.polygon(panel, TRACE_FILL, poly)
+            pygame.draw.lines(panel, TRACE, False, pts, 2)
+            app._spec_cache = panel
+            app._spec_cache_key = key
+        s.blit(app._spec_cache, (x0, sy0))
+    elif MODES[app.mode_idx] != "brak" and not app.unified:
+        s.blit(f.md.render("Tryb audio %s — widmo wstrzymane "
+                           "(fallback rtl_fm, brak helpera C)"
+                           % MODES[app.mode_idx],
+                           True, MUTED), (x0 + 24, sy0 + 60))
+    elif not wf.error:
+        s.blit(f.md.render("Czekam na próbki z dongla…", True, MUTED),
+               (x0 + 24, sy0 + 60))
+    if lo is not None:
+        for i in range(5):
+            v = hi - (hi - lo) * i / 4.0
+            yy = sy0 + (sy1 - sy0) * i // 4
+            lab = f.mono_sm.render("%.0f" % v, True, MUTED)
+            s.blit(lab, (x0 - lab.get_width() - 8, yy - 9))
+        s.blit(f.label.render("dB", True, MUTED), (10, sy1 - 18))
+
+    _channel_shading(app, x0, width, sy0, sy1)
+    cx = x0 + width // 2
+    pygame.draw.line(s, CENTER, (cx, sy0), (cx, sy1), 2)
+    marker_x = None
+    if getattr(app, "marker_mode", False) and wf.sample_rate:
+        frac = 0.5 + app.marker_offset / float(wf.sample_rate)
+        marker_x = int(x0 + max(0.0, min(1.0, frac)) * width)
+        pygame.draw.line(s, ORANGE, (marker_x, sy0), (marker_x, sy1), 3)
+        lab = f.sm.render(fmt_freq(app.marker_freq()), True, (20, 14, 4))
+        lx = max(x0, min(x1 - lab.get_width() - 12,
+                         marker_x - lab.get_width() // 2 - 6))
+        pygame.draw.rect(s, ORANGE,
+                         (lx, sy0 + 6, lab.get_width() + 12, 28),
+                         border_radius=4)
+        s.blit(lab, (lx + 6, sy0 + 9))
+
+    # skala częstotliwości między widmem a wodospadem
+    fy = sy1 + 4
+    for i in range(9):
+        frac = i / 8.0
+        f_hz = app.freq + (frac - 0.5) * wf.sample_rate
+        xx = x0 + frac * width
+        pygame.draw.line(s, GRID, (xx, fy), (xx, fy + 6), 1)
+        txt = "%.3f" % (f_hz / 1e6) if wf.sample_rate <= 512_000 \
+            else "%.2f" % (f_hz / 1e6)
+        lab = f.mono_sm.render(txt, True,
+                               TEXT if i == 4 else MUTED)
+        s.blit(lab, (max(x0, min(x1 - lab.get_width(),
+                                 xx - lab.get_width() // 2)), fy + 8))
+    s.blit(f.label.render("MHz", True, MUTED), (8, fy + 8))
+
+    wy0, wy1 = fy + 32, app.H - 54
+    surface = wf.apply_pending(width, wy1 - wy0)
+    s.blit(surface, (x0, wy0))
+    _channel_shading(app, x0, width, wy0, wy1)
+    pygame.draw.rect(s, BORDER, (x0, wy0, width, wy1 - wy0), 1)
+    pygame.draw.line(s, CENTER, (cx, wy0), (cx, wy1), 1)
+    if marker_x is not None:
+        pygame.draw.line(s, ORANGE, (marker_x, wy0), (marker_x, wy1), 3)
+
+    # błąd dongla = duży komunikat; błąd samego audio = pasek,
+    # wodospad ma dalej działać
+    if wf.error and (app.unified or MODES[app.mode_idx] == "brak"):
+        draw_error_box(app, "Dongle niedostępny", wf.error,
+                       "[A] menu   D-pad = ponowna próba   [SEL+START] wyjście")
+    elif not app.unified and MODES[app.mode_idx] != "brak" and app.audio.error:
+        draw_error_box(app, "Audio niedostępne", app.audio.error,
+                       "[Y] wodospad   [A] menu   [SEL+START] wyjście")
+    elif not app.unified and MODES[app.mode_idx] != "brak":
+        draw_error_box(app, "Gra audio %s" % MODES[app.mode_idx],
+                       "Wodospad wstrzymany — fallback rtl_fm (brak "
+                       "helpera C). Strojenie D-padem działa.",
+                       "[Y] wróć do wodospadu   [A] menu   [SEL+START] wyjście")
+    elif wf.audio_error:
+        banner = pygame.Rect(x0, app.H - 96, width, 34)
+        pygame.draw.rect(s, (58, 26, 26), banner, border_radius=6)
+        pygame.draw.rect(s, RED, banner, 2, border_radius=6)
+        txt = wf.audio_error
+        if len(txt) > 92:
+            txt = txt[:92] + "…"
+        s.blit(f.sm.render(txt, True, TEXT), (x0 + 14, app.H - 90))
+
+    if getattr(app, "scanner", None) is not None and app.scanner.active:
+        banner = pygame.Rect(x0, sy0, width, 36)
+        pygame.draw.rect(s, (52, 36, 8), banner)
+        pygame.draw.rect(s, ORANGE, banner, 2)
+        s.blit(f.md.render(app.scanner.status_text(time.time()),
+                           True, TEXT), (x0 + 14, sy0 + 6))
+    draw_toast(app)
+    if getattr(app, "scanner", None) is not None and app.scanner.active:
+        draw_footer(app, "Skaner: ←→ poprzednia/następna [B] stop na "
+                         "bieżącej [A] menu [SEL+START] wyjście")
+    elif getattr(app, "marker_mode", False):
+        draw_footer(app, "Marker: ←→ krok ↑↓ x10 [B] akceptuj na środek "
+                         "[A] menu/anuluj [SEL+START] wyjście")
+    else:
+        draw_footer(app, "←→=wybór cyfry ↑↓=cyfra [L1/R1] gain "
+                         "[L2/R2] pasmo [Y] tryb [B] marker [A] menu "
+                         "[START]★ [SEL+START] wyjście")
+    flip()
+
+
+def draw_toast(app):
+    """Krótki komunikat (np. dodano do ulubionych) nad stopką."""
+    if not getattr(app, "fav_msg", "") or time.time() > app.fav_msg_until:
+        return
+    s, f = app.screen, app.fonts
+    t = f.md.render(app.fav_msg, True, TEXT)
+    rect = pygame.Rect((app.W - t.get_width()) // 2 - 18, app.H - 96,
+                       t.get_width() + 36, 40)
+    pygame.draw.rect(s, (16, 52, 32), rect, border_radius=6)
+    pygame.draw.rect(s, GREEN, rect, 2, border_radius=6)
+    s.blit(t, (rect.x + 18, rect.y + 7))
+
+
+def draw_menu(app, items):
+    draw_header(app, "Menu — ulubione, presety i funkcje")
+    s, f = app.screen, app.fonts
+    per_page = 7
+    start = max(0, min(app.menu_sel - per_page // 2, len(items) - per_page))
+    y = 84
+    for i in range(start, min(start + per_page, len(items))):
+        item = items[i]
+        rect = pygame.Rect(48, y, app.W - 96, 74)
+        if item["kind"] == "header":
+            # nagłówek sekcji jak w Frequency Manager SDR#
+            pygame.draw.rect(s, DIGIT_BG, rect, border_radius=5)
+            pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+            pygame.draw.rect(s, ACCENT, (48, y, 6, 74))
+            s.blit(f.lg.render(item["title"], True, ACCENT), (72, y + 6))
+            s.blit(f.sm.render(item["desc"], True, MUTED), (72, y + 44))
+            y += 82
+            continue
+        sel = i == app.menu_sel
+        pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, ACCENT if sel else BORDER, rect,
+                         2 if sel else 1, border_radius=5)
+        if sel:
+            pygame.draw.rect(s, ORANGE, (48, y, 6, 74))
+            pygame.draw.polygon(s, TEXT,
+                                [(72, y + 24), (72, y + 50), (94, y + 37)])
+        title_col = PEAK if item["kind"] == "favorite" and not sel else \
+            (TEXT if sel else (201, 209, 217))
+        s.blit(f.lg.render(item["title"], True, title_col), (116, y + 6))
+        s.blit(f.sm.render(item["desc"], True,
+                           (190, 220, 250) if sel else MUTED), (116, y + 44))
+        y += 82
+    # pasek przewijania jak w SDR#
+    if len(items) > per_page:
+        track = pygame.Rect(app.W - 36, 84, 8, per_page * 82 - 8)
+        pygame.draw.rect(s, PANEL, track, border_radius=4)
+        thumb_h = max(30, track.height * per_page // len(items))
+        thumb_y = track.y + (track.height - thumb_h) * start // \
+            max(1, len(items) - per_page)
+        pygame.draw.rect(s, ACCENT, (track.x, thumb_y, 8, thumb_h),
+                         border_radius=4)
+    draw_toast(app)
+    sel_item = items[app.menu_sel] if 0 <= app.menu_sel < len(items) else {}
+    if sel_item.get("kind") == "favorite":
+        draw_footer(app, "D-pad — wybór    [A] strojenie    [X] usuń z ulubionych    [B] wodospad    [SEL+START] wyjście")
+    else:
+        draw_footer(app, "D-pad — wybór    [A] uruchom    [START] dodaj bieżącą ★    [B] wodospad    [SEL+START] wyjście")
+    flip()
+
+
+def draw_running(app):
+    item = app.job
+    elapsed = time.time() - app.job_start
+    draw_header(app, item["title"])
+    s, f = app.screen, app.fonts
+    if item["kind"] == "scan":
+        total = item["duration"]
+        frac = min(elapsed / total, 0.99)
+        msg = "Skanuję… %d s / %d s" % (int(elapsed), total)
+    else:
+        frac = None
+        msg = "Testuję dongle… %d s" % int(elapsed)
+    t = f.lg.render(msg, True, TEXT)
+    s.blit(t, ((app.W - t.get_width()) // 2, 250))
+    bar = pygame.Rect(112, 340, app.W - 224, 36)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    if frac is not None:
+        fill = pygame.Rect(bar.x + 3, bar.y + 3,
+                           int((bar.width - 6) * frac), bar.height - 6)
+        pygame.draw.rect(s, PANEL_SEL, fill, border_radius=4)
+    else:
+        pos = int((elapsed * 260) % (bar.width - 160))
+        fill = pygame.Rect(bar.x + 3 + pos, bar.y + 3, 160, bar.height - 6)
+        pygame.draw.rect(s, PANEL_SEL, fill, border_radius=4)
+    hint = f.md.render("Nie odpinaj dongla", True, MUTED)
+    s.blit(hint, ((app.W - hint.get_width()) // 2, 420))
+    draw_footer(app, "[B] anuluj    [SEL+START] wyjście")
+    flip()
+
+
+def draw_text(app):
+    draw_header(app, app.text_title)
+    s, f = app.screen, app.fonts
+    pygame.draw.rect(s, SPEC_BG, (36, 84, app.W - 72, app.H - 84 - 62),
+                     border_radius=5)
+    pygame.draw.rect(s, BORDER, (36, 84, app.W - 72, app.H - 84 - 62),
+                     1, border_radius=5)
+    y = 100
+    wrapped = []
+    for ln in app.text_lines:
+        while len(ln) > 80:
+            wrapped.append(ln[:80])
+            ln = "    " + ln[80:]
+        wrapped.append(ln)
+    for line in wrapped:
+        if y > app.H - 100:
+            break
+        col = TEXT
+        low = line.lower()
+        if "found" in low or "tuner" in low or "using device" in low:
+            col = GREEN
+        elif "error" in low or "abort" in low:
+            col = ORANGE
+        s.blit(f.mono.render(line[:86], True, col), (56, y))
+        y += 27
+    draw_footer(app, "[B] powrót do menu    [SEL+START] wyjście")
+    flip()
+
+
+def draw_spectrum(app):
+    draw_header(app, app.spec_title)
+    s, f = app.screen, app.fonts
+    freqs, peak, noise = app.spec
+    x0, y0, x1, y1 = 96, 150, app.W - 48, app.H - 150
+    pygame.draw.rect(s, SPEC_BG, (x0 - 12, y0 - 12, x1 - x0 + 24,
+                                   y1 - y0 + 24), border_radius=5)
+    pygame.draw.rect(s, BORDER, (x0 - 12, y0 - 12, x1 - x0 + 24,
+                                  y1 - y0 + 24), 1, border_radius=5)
+    fmin, fmax = freqs[0], freqs[-1]
+    vmax = max(peak)
+    vmin = min(min(peak), noise - 5)
+    pad = max((vmax - vmin) * 0.12, 3)
+    vmax += pad
+    vmin -= pad
+
+    def px(fr):
+        return x0 + (fr - fmin) / (fmax - fmin) * (x1 - x0) \
+            if fmax > fmin else x0
+
+    def py(v):
+        return y1 - (v - vmin) / (vmax - vmin) * (y1 - y0)
+
+    for i in range(6):
+        v = vmin + (vmax - vmin) * i / 5
+        yy = py(v)
+        pygame.draw.line(s, GRID, (x0, yy), (x1, yy), 1)
+        lab = f.mono_sm.render("%.0f" % v, True, MUTED)
+        s.blit(lab, (x0 - lab.get_width() - 16, yy - 10))
+    s.blit(f.sm.render("dB", True, MUTED), (36, y0 - 40))
+    for i in range(6):
+        fr = fmin + (fmax - fmin) * i / 5
+        xx = px(fr)
+        pygame.draw.line(s, GRID, (xx, y0), (xx, y1), 1)
+        txt = ("%.3f" % fr) if (fmax - fmin) < 2 else ("%.1f" % fr)
+        lab = f.mono_sm.render(txt, True, MUTED)
+        s.blit(lab, (xx - lab.get_width() // 2, y1 + 14))
+    mhz_lab = f.sm.render("MHz", True, MUTED)
+    s.blit(mhz_lab, (x1 - mhz_lab.get_width(), y1 + 40))
+    pygame.draw.line(s, ORANGE, (x0, py(noise)), (x1, py(noise)), 1)
+    if app.spec_marker and fmin <= app.spec_marker <= fmax:
+        xx = px(app.spec_marker)
+        for yy in range(y0, y1, 14):
+            pygame.draw.line(s, CENTER, (xx, yy), (xx, min(yy + 7, y1)), 2)
+    width = x1 - x0
+    if len(freqs) > width:
+        pts = []
+        per = len(freqs) / float(width)
+        for i in range(width):
+            a = int(i * per)
+            b = max(a + 1, int((i + 1) * per))
+            pts.append((x0 + i, py(max(peak[a:b]))))
+    else:
+        pts = [(px(fr), py(v)) for fr, v in zip(freqs, peak)]
+    if len(pts) > 1:
+        fill = pygame.Surface((width, y1 - y0), pygame.SRCALPHA)
+        local = [(p[0] - x0, p[1] - y0) for p in pts]
+        pygame.draw.polygon(fill, TRACE_FILL,
+                            [(0, y1 - y0)] + local + [(width - 1, y1 - y0)])
+        s.blit(fill, (x0, y0))
+        pygame.draw.lines(s, TRACE, False, pts, 2)
+    peak_i = max(range(len(peak)), key=lambda i: peak[i])
+    pf, pv = freqs[peak_i], peak[peak_i]
+    pygame.draw.circle(s, PEAK, (int(px(pf)), int(py(pv))), 7)
+    pygame.draw.circle(s, BG, (int(px(pf)), int(py(pv))), 3)
+    info = "Szczyt: %.3f MHz  %.1f dB   |   szum: %.1f dB   |   SNR ~ %.1f dB" % (
+        pf, pv, noise, pv - noise)
+    s.blit(f.sm.render(info, True, PEAK), (96, 100))
+    if app.spec_file:
+        s.blit(f.sm.render("Zapisano: " + app.spec_file, True, MUTED),
+               (48, app.H - 100))
+    draw_footer(app, "[B] powrót do menu    [SEL+START] wyjście")
+    flip()
+
+
+def draw_decoder(app):
+    draw_header(app, "Dekoder 433,92 MHz")
+    s, f = app.screen, app.fonts
+    dec = app.decoder
+    stat = f.md.render("Nasłuch: %d s      Ramek: %d"
+                       % (dec.elapsed, dec.count), True, ACCENT)
+    s.blit(stat, (36, 80))
+    if not dec.frames:
+        s.blit(f.lg.render("Nasłuchuję… czekam na ramki 433 MHz",
+                           True, MUTED), (48, 180))
+        s.blit(f.sm.render(
+            "Czujniki pogody, piloty, gniazdka, dzwonki, TPMS — "
+            "naciśnij pilota albo poczekaj na czujnik.", True, MUTED),
+            (48, 232))
+    y = 124
+    for when, model, data in dec.frames[-7:]:
+        if y > app.H - 120:
+            break
+        rect = pygame.Rect(36, y, app.W - 72, 66)
+        pygame.draw.rect(s, PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        pygame.draw.rect(s, GREEN, (36, y, 6, 66))
+        s.blit(f.md.render("%s   %s" % (when, model), True, GREEN),
+               (60, y + 6))
+        s.blit(f.mono_sm.render(data[:96], True, TEXT), (60, y + 38))
+        y += 76
+    draw_footer(app, "[B] zatrzymaj i wróć do menu    [SEL+START] wyjście")
+    flip()
+
+
+def draw_adsb(app):
+    """Dekoder ADS-B 1090 MHz: lista samolotów jak w dump1090."""
+    draw_header(app, "Dekoder ADS-B 1090 MHz")
+    s, f = app.screen, app.fonts
+    dec = app.adsb
+    planes = dec.store.list()
+    stat = "Nasłuch: %d s    Wiadomości: %d    Samolotów: %d    Gain: %.1f dB" % (
+        dec.elapsed, dec.store.messages, len(planes), dec.gain_db)
+    s.blit(f.md.render(stat, True, ACCENT), (36, 80))
+    s.blit(f.sm.render(
+        "Antena 868 MHz przy 1090 MHz jest słaba — lepsza antena 1090 "
+        "albo wyżej = więcej samolotów.", True, ORANGE), (36, 112))
+    if dec.error:
+        draw_error_box(app, "ADS-B niedostępny", dec.error,
+                       "[B] menu   [SEL+START] wyjście")
+        draw_footer(app, "[B] menu    [SEL+START] wyjście")
+        flip()
+        return
+    if not planes:
+        s.blit(f.lg.render("Nasłuchuję 1090 MHz… czekam na samoloty",
+                           True, MUTED), (48, 190))
+        s.blit(f.sm.render(
+            "Ruch nad Gorzowem bywa falami; przy słabej antenie "
+            "pierwsza ramka może potrwać.", True, MUTED), (48, 242))
+    y = 148
+    for ac in planes[:7]:
+        if y > app.H - 120:
+            break
+        rect = pygame.Rect(36, y, app.W - 72, 66)
+        pygame.draw.rect(s, PANEL, rect, border_radius=5)
+        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        pygame.draw.rect(s, ACCENT, (36, y, 6, 66))
+        title = ac["icao"]
+        if ac["callsign"]:
+            title += "   " + ac["callsign"]
+        s.blit(f.md.render(title, True, TEXT), (60, y + 6))
+        parts = []
+        if ac["alt_ft"] is not None:
+            parts.append("%d ft" % ac["alt_ft"])
+        if ac["speed_kt"] is not None:
+            parts.append("%d kt" % ac["speed_kt"])
+        if ac["heading"] is not None:
+            parts.append("kurs %03d°" % ac["heading"])
+        if ac["vert_fpm"]:
+            parts.append("%+d ft/min" % ac["vert_fpm"])
+        if ac["lat"] is not None:
+            parts.append("%.4f, %.4f" % (ac["lat"], ac["lon"]))
+        parts.append("%d wiad." % ac["msgs"])
+        age = int(time.time() - ac["last"])
+        parts.append("%d s temu" % age)
+        s.blit(f.mono_sm.render("   ".join(parts)[:96], True, MUTED),
+               (60, y + 38))
+        y += 76
+    draw_footer(app, "[L1/R1] gain    [B] zatrzymaj i wróć do menu    "
+                     "[SEL+START] wyjście")
+    flip()
