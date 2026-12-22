@@ -62,6 +62,12 @@ ZOOM_MIN_RATE = 256_000          # lowest physical sample rate
 WF_FLOOR_DEFAULT = 5.0
 WF_FLOOR_MIN = -6.0
 WF_FLOOR_MAX = 24.0
+# Waterfall row height / speed (hold X, D-pad up/down): pixels
+# drawn for each spectrum line. Taller rows stretch short packets
+# vertically so their shape in time is readable; fewer seconds of
+# history fit on screen. Existing history is rescaled in place.
+WF_ROW_HEIGHTS = [1, 2, 4, 8]
+WF_ROW_HEIGHT_DEFAULT_IDX = 0
 
 
 def zoom_spans_for_speed(speed):

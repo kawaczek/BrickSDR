@@ -24,8 +24,8 @@ import time
 import pygame
 
 from .config import (BIN_DIR, FFT_N, SAMPLE_RATE, SAMPLE_RATE_SLOW,
-                     WF_FLOOR_DEFAULT, dongle_usb_speed, rtl_block_size,
-                     tool_env)
+                     WF_FLOOR_DEFAULT, WF_ROW_HEIGHTS,
+                     dongle_usb_speed, rtl_block_size, tool_env)
 from .demod import IqHelper, helper_available
 from .rds import RdsState
 from .procs import TailReader, kill_tree, spawn
@@ -132,6 +132,7 @@ class WaterfallStream:
         self.display_noise_db = None  # median of the zoomed crop (UI scale)
         self.view_span = SAMPLE_RATE  # visible window width, Hz (zoom)
         self.floor_db = WF_FLOOR_DEFAULT  # waterfall floor above noise
+        self.row_height = WF_ROW_HEIGHTS[0]  # px per spectrum line
         self.lines = 0
         self.line_seq = 0          # grows with every line (UI spectrum cache)
         self.queued_seq = 0        # grows when a line is queued for the UI
@@ -192,6 +193,29 @@ class WaterfallStream:
             shrunk = pygame.transform.scale(wf.copy(), (nw, h))
             wf.fill((5, 5, 20))
             wf.blit(shrunk, ((w - nw) // 2, 0))
+
+    def set_row_height(self, row_height):
+        """Waterfall speed: pixels drawn for each spectrum line.
+
+        Existing history is rescaled vertically in place (anchored
+        at the newest row on top) instead of being cleared, so a
+        packet already on screen stretches/shrinks with the new
+        setting. One C-level surface scale, no per-pixel loop."""
+        row_height = max(1, int(row_height))
+        if row_height == self.row_height:
+            return self.row_height
+        old_height = self.row_height
+        self.row_height = row_height
+        self.line_seq += 1          # invalidate the UI spectrum cache
+        wf = self.surface
+        if wf is not None:
+            w, h = wf.get_size()
+            scaled_h = max(1, int(round(h * row_height
+                                        / float(old_height))))
+            scaled = pygame.transform.scale(wf.copy(), (w, scaled_h))
+            wf.fill((5, 5, 20))
+            wf.blit(scaled, (0, 0))  # crop bottom when stretching
+        return self.row_height
 
     def crop_bounds(self):
         """(start_bin, bin_count) of the visible center crop."""
@@ -477,7 +501,7 @@ class WaterfallStream:
         wf = self.surface
         if wf is not None:
             w, _h = wf.get_size()
-            wf.scroll(0, 1)
+            wf.scroll(0, self.row_height)
             # Floor/contrast: bins below noise median + floor_db
             # draw as background — no noise carpet, stations stand
             # out. Auto-range above the floor, span smoothed so the
@@ -506,8 +530,10 @@ class WaterfallStream:
                 row[i * 3 + 1] = g
                 row[i * 3 + 2] = bl
             img = pygame.image.frombuffer(row.tobytes(), (n, 1), "RGB")
-            if n != w:
-                img = pygame.transform.scale(img, (w, 1))
+            if n != w or self.row_height != 1:
+                # C-level scale stretches the row vertically too,
+                # so taller rows cost no Python pixel loop.
+                img = pygame.transform.scale(img, (w, self.row_height))
             wf.blit(img, (0, 0))
         self.lines += 1
         now = time.time()

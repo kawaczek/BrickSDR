@@ -778,6 +778,128 @@ def run_selftest(app):
              ok_slow, ok_marker_clamp, ok_zoom_norestart,
              ok_zoom_restart, ok_floor))
 
+    # waterfall speed (hold X): short X = step, hold X = row-height
+    # adjustment (1/2/4/8 px per line), D-pad up/down, B/X done,
+    # menu item, state.json, history rescaled without clearing.
+    # Synthetic MeshCore-like packet screenshots at 1/4/8 px.
+    app.state = "waterfall"
+    app.scanner.stop()
+    app.exit_squelch_edit()
+    app.exit_zoom_edit()
+    app.exit_wf_speed_edit()
+    app.marker_mode = False
+    app.mode_idx = MODES.index("off")
+    app.freq = 869_618_000
+    app.zoom_idx = 2                       # 256 kHz window
+    app.waterfall.sample_rate = 256_000
+    app.waterfall.view_span = 256_000
+    app.wf_floor_db = 5.0
+    app.waterfall.floor_db = 5.0
+    app.wf_speed_idx = 0
+    app.waterfall.set_row_height(1)
+    real_start = app.start_stream
+    app.start_stream = lambda delay=0.4: None
+    step0 = app.step_idx
+    app.x_press(now=1000.0)
+    app.x_release(now=1000.2)              # short X: step, no panel
+    ok_x_short = app.step_idx == (step0 + 1) % len(STEPS) \
+        and not app.wf_speed_edit
+    app.step_idx = step0
+    app.x_press(now=2000.0)
+    app.poll_long_press(now=2000.7)        # hold X: speed panel
+    ok_x_long = app.wf_speed_edit and app.wf_row_height() == 1
+    app.x_release(now=2000.8)              # release: still editing
+    ok_x_long = ok_x_long and app.wf_speed_edit \
+        and app.step_idx == step0
+    app.on_nav(0, 1)
+    app.on_nav(0, 1)
+    app.on_nav(0, 1)
+    app.on_nav(0, 1)                       # up past the end: 8 px
+    ok_wf_speed_up = app.wf_row_height() == 8 \
+        and app.waterfall.row_height == 8
+    app.on_nav(0, -1)                      # down: 4 px
+    ok_wf_speed_down = app.wf_row_height() == 4 \
+        and app.waterfall.row_height == 4
+    ui.draw_waterfall(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-wf-speed-edit.png")
+    app.b_press(now=3000.0)                # B in speed mode: done
+    app.b_release(now=3000.1)
+    ok_wf_speed_b_exit = not app.wf_speed_edit and not app.marker_mode
+    app.x_press(now=4000.0)
+    app.poll_long_press(now=4000.7)
+    app.x_press(now=4000.8)                # X in speed mode: done
+    app.x_release(now=4000.9)
+    ok_wf_speed_x_exit = not app.wf_speed_edit \
+        and app.step_idx == step0
+    kinds = [it["kind"] for it in app.menu_items()]
+    app.state = "menu"
+    app.start_job({"kind": "waterfall_speed"})
+    ok_wf_speed_menu = "waterfall_speed" in kinds \
+        and app.wf_speed_edit and app.state == "waterfall"
+    app.on_back()
+    ok_wf_speed_menu = ok_wf_speed_menu and not app.wf_speed_edit
+    app.save_state_now(force=True)
+    saved = load_state(STATE_PATH)
+    ok_wf_speed_state = saved.get("wf_speed_idx") == 2  # 4 px/line
+    # synthetic packet: noise, then 8 packet lines with a chirp-like
+    # center shift, then noise again; taller rows stretch it in time
+    import random as _random2
+    _random2.seed(11)
+    ok_wf_speed_shots = True
+    for idx, height in ((0, 1), (2, 4), (3, 8)):
+        app.wf_speed_idx = idx
+        app.waterfall.set_row_height(height)
+        app.waterfall.clear_history()
+        ui.draw_waterfall(app)             # creates the surface
+        for n in range(48):
+            line = [-60.0 + _random2.random() * 6.0
+                    for _i in range(512)]
+            if 16 <= n < 24:               # packet burst
+                center = 246 + (n - 16) * 3
+                for i in range(center - 14, center + 15):
+                    line[i] = -24.0
+            app.waterfall._push_line(line)
+        ui.draw_waterfall(app)
+        pygame.image.save(
+            app.screen,
+            "/tmp/bricksdr-selftest-wf-speed-%d.png" % height)
+        # history survives a height change (rescaled, not cleared):
+        # some non-background pixels remain in the waterfall area
+        wf_surf = app.waterfall.surface
+        found = False
+        for yy in range(0, wf_surf.get_height(), 4):
+            for xx in range(0, wf_surf.get_width(), 8):
+                if wf_surf.get_at((xx, yy))[:3] != (5, 5, 20):
+                    found = True
+                    break
+            if found:
+                break
+        ok_wf_speed_shots = ok_wf_speed_shots and found \
+            and app.waterfall.row_height == height
+    # row-push cost at 8 px (C-level scale, no pixel loop)
+    app.wf_speed_idx = 3
+    app.waterfall.set_row_height(8)
+    _t0 = time.perf_counter()
+    for _n in range(50):
+        app.waterfall._push_line([-55.0] * 512)
+    push_ms = (time.perf_counter() - _t0) * 1000.0 / 50.0
+    app.wf_speed_idx = 0
+    app.waterfall.set_row_height(1)
+    app.zoom_idx = 0
+    app.save_state_now(force=True)
+    del app.start_stream
+    print("selftest: waterfall speed hold-X: short-X-step=%s "
+          "hold-X=%s up8=%s down4=%s B-done=%s X-done=%s menu=%s "
+          "state=%s shots=%s push8=%.2f ms/line "
+          "-> /tmp/bricksdr-selftest-wf-speed-1.png "
+          "/tmp/bricksdr-selftest-wf-speed-4.png "
+          "/tmp/bricksdr-selftest-wf-speed-8.png"
+          % (ok_x_short, ok_x_long, ok_wf_speed_up,
+             ok_wf_speed_down, ok_wf_speed_b_exit,
+             ok_wf_speed_x_exit, ok_wf_speed_menu,
+             ok_wf_speed_state, ok_wf_speed_shots, push_ms))
+
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)
     app.stop_stream()

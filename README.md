@@ -34,6 +34,12 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   in dB above the spectrum noise median (default +5 dB, range −6…+24).
   Bins below the floor draw as background, so the noise carpet disappears
   and stations stand out.
+- **Waterfall speed** — hold X (or the Waterfall speed menu item) and use
+  D-pad up/down to set the row height: 1/2/4/8 px per spectrum line.
+  Taller rows stretch short packets (e.g. MeshCore/LoRa) vertically so
+  their shape in time is readable, at the cost of fewer seconds of
+  history on screen. Existing history is rescaled in place, not cleared,
+  and the setting is saved in `state.json`.
 - **Bandwidth (channel width)** on L2/R2: WFM 80–320 kHz, NFM 5–25 kHz,
   AM 3–15 kHz. The FIR channel filter actually uses this width.
 - **Favorite frequencies** (like the Frequency Manager in SDR#) — persistent
@@ -53,7 +59,8 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
 - **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
-  squelch, zoom and waterfall floor are saved to `state.json` and restored at startup.
+  squelch, zoom, waterfall floor and waterfall speed are saved to
+  `state.json` and restored at startup.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
 - **Favorites scanner** — hops through favorites: 1.5 s on silence, 6 s on
@@ -81,24 +88,26 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 |---|---|
 | D-pad left/right | select the highlighted frequency digit |
 | D-pad up/down | change the highlighted digit's value (in menu: list navigation) |
-| X | cycle tuning step (in menu: delete favorite) |
+| X (short) | cycle tuning step (in menu: delete favorite) |
+| X (hold >600 ms) | waterfall speed: D-pad up/down row height 1/2/4/8 px, B/X done |
 | L1 / R1 | gain − / + |
 | L2 / R2 | bandwidth (channel width) − / + |
 | Y (short) | mode: spectrum → WFM → NFM → AM |
 | Y (hold >600 ms) | squelch adjustment: D-pad up/down or L2/R2 threshold, B/Y done |
 | B (short) | marker on the waterfall / back from screens (never closes the app) |
 | B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
-| A | menu: favorites, band presets, tools, squelch, help |
+| A | menu: favorites, band presets, tools, squelch, waterfall speed, help |
 | START | add current frequency to favorites |
 | MENU | record audio to WAV (press again to stop) |
 | SELECT | pause waterfall and audio (SELECT again resumes) |
 | SELECT + START | exit the app |
 
-The menu also has a **Squelch** item (same adjustment) and
-**Help / button map** with this table on screen.
+The menu also has **Squelch** and **Waterfall speed** items (same
+adjustments) and **Help / button map** with this table on screen.
 
 A keyboard works too (arrows, Enter/Z=A, Esc/X/B=B incl. hold, W=Y incl. hold,
-Q=step, A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=squelch).
+Q=step incl. hold for waterfall speed, A/S=gain, ,/.=bandwidth, F=favorite,
+R=record, [/]=squelch).
 
 ## Installing on Trimui Brick / Knulli
 

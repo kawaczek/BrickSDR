@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """BrickSDR — last-settings memory (state.json).
 
-Frequency, mode, bandwidth, gain, step digit and squelch are
-saved on change (throttled) and on exit, and restored at
+Frequency, mode, bandwidth, gain, step digit, squelch, zoom,
+waterfall floor and waterfall speed are saved on change
+(throttled) and on exit, and restored at
 startup instead of the factory preset. A missing or broken
 file simply means defaults. Pure JSON logic, no pygame.
 """

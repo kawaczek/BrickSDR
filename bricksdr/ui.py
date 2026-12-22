@@ -16,6 +16,7 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      DIGIT_DIM, FFT_N, GAINS, GREEN, GRID, MODES, MUTED,
                      ORANGE, PANEL, PANEL_SEL, PEAK, RED, SELFTEST, SPEC_BG,
                      SQUELCH_LEVELS, STEPS, TEXT, TRACE, TRACE_FILL,
+                     WF_ROW_HEIGHTS,
                      fmt_bandwidth, fmt_freq, fmt_span, fmt_squelch,
                      fmt_step)
 
@@ -279,6 +280,9 @@ def _draw_top_panel(app):
     parts = ["span %s" % fmt_span(app.view_span_hz())]
     if wf.fps and not wf.paused:
         parts.append("%.0f lines/s" % wf.fps)
+    if getattr(app, "wf_row_height", None) \
+            and app.wf_row_height() > 1:
+        parts.append("%d px/line" % app.wf_row_height())
     if wf.paused:
         parts.append("PAUSED")
     if getattr(app, "tuning", False):
@@ -505,8 +509,13 @@ def draw_waterfall(app):
         draw_squelch_overlay(app)
     if getattr(app, "zoom_edit", False):
         draw_zoom_overlay(app)
+    if getattr(app, "wf_speed_edit", False):
+        draw_wf_speed_overlay(app)
     draw_toast(app)
-    if getattr(app, "zoom_edit", False):
+    if getattr(app, "wf_speed_edit", False):
+        draw_footer(app, "Waterfall speed: ↑↓ row height "
+                         "[B] or [X] done [SEL+START] exit")
+    elif getattr(app, "zoom_edit", False):
         draw_footer(app, "Zoom: \u2190 out \u2192 in \u2191\u2193 floor "
                          "[B] done [SEL+START] exit")
     elif getattr(app, "squelch_edit", False):
@@ -520,7 +529,8 @@ def draw_waterfall(app):
                          "[A] menu/cancel [SEL+START] exit")
     else:
         draw_footer(app, "←→ digit ↑↓ tune [Y] mode [hold Y] SQL "
-                         "[B] marker [hold B] zoom [A] menu [SEL+START] exit")
+                         "[hold B] zoom [hold X] speed [A] menu "
+                         "[SEL+START] exit")
     flip()
 
 
@@ -870,6 +880,51 @@ def draw_zoom_overlay(app):
                        True, MUTED), (box.x + 32, box.bottom - 40))
 
 
+def draw_wf_speed_overlay(app):
+    """Waterfall-speed adjustment panel (hold X): row height in
+    pixels per spectrum line. Taller rows stretch short packets
+    vertically; fewer seconds of history fit on screen."""
+    s, f = app.screen, app.fonts
+    idx = max(0, min(len(WF_ROW_HEIGHTS) - 1, app.wf_speed_idx))
+    row_height = WF_ROW_HEIGHTS[idx]
+    box = pygame.Rect(app.W // 2 - 330, 210, 660, 300)
+    shade = pygame.Surface(box.size, pygame.SRCALPHA)
+    shade.fill((10, 16, 28, 238))
+    s.blit(shade, box.topleft)
+    pygame.draw.rect(s, ACCENT, box, 3, border_radius=8)
+    s.blit(f.lg.render("WATERFALL SPEED — row height", True, TEXT),
+           (box.x + 32, box.y + 22))
+    big = _font("dejavusans", 56, bold=True)
+    t = big.render("%d px / line" % row_height, True, ACCENT)
+    s.blit(t, (box.x + 32, box.y + 66))
+    # Waterfall area is about 372 px tall at roughly 8 lines/s.
+    seconds = 372.0 / (8.0 * row_height)
+    s.blit(f.md.render("about %.0f s on screen" % seconds,
+                       True, MUTED), (box.x + 390, box.y + 86))
+    s.blit(f.md.render("packets stretched",
+                       True, MUTED), (box.x + 390, box.y + 122))
+    bar = pygame.Rect(box.x + 32, box.y + 176, box.width - 64, 26)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    n = len(WF_ROW_HEIGHTS)
+    for i, height in enumerate(WF_ROW_HEIGHTS):
+        xx = bar.x + bar.width * i // (n - 1)
+        pygame.draw.line(s, GRID, (xx, bar.y + 4), (xx, bar.bottom - 4), 1)
+        lab = f.label.render("%d px" % height, True,
+                             TEXT if i == idx else MUTED)
+        s.blit(lab, (max(bar.x, min(bar.right - lab.get_width(),
+                                    xx - lab.get_width() // 2)),
+                     bar.bottom + 8))
+    mx = bar.x + bar.width * idx // (n - 1)
+    pygame.draw.polygon(s, ACCENT,
+                        [(mx, bar.y - 4), (mx - 10, bar.y - 20),
+                         (mx + 10, bar.y - 20)])
+    pygame.draw.line(s, ACCENT, (mx, bar.y), (mx, bar.bottom), 3)
+    s.blit(f.sm.render("D-pad up/down — row height    "
+                       "B or X — done", True, MUTED),
+           (box.x + 32, box.bottom - 40))
+
+
 def draw_squelch_overlay(app):
     """Big squelch adjustment panel (hold Y): threshold, level bar,
     gate state and live channel level."""
@@ -925,20 +980,21 @@ def draw_squelch_overlay(app):
 HELP_ROWS = [
     ("D-pad left/right", "select the highlighted frequency digit"),
     ("D-pad up/down", "change the digit value (menu: navigate)"),
-    ("X", "cycle tuning step (menu: delete favorite)"),
+    ("X (short)", "cycle tuning step (menu: delete favorite)"),
+    ("X (hold)", "waterfall speed — up/down row height, B/X done"),
     ("L1 / R1", "gain - / +"),
     ("L2 / R2", "channel bandwidth - / + (squelch edit: threshold)"),
     ("Y (short)", "mode: spectrum / WFM / NFM / AM"),
     ("Y (hold)", "squelch adjustment — up/down or L2/R2, B/Y done"),
     ("B (short)", "marker on the waterfall / back (never exits)"),
     ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
-    ("A", "menu: favorites, presets, tools, squelch, help"),
+    ("A", "menu: favorites, presets, tools, squelch, speed, help"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
     ("SELECT + START", "exit the app"),
     ("Keyboard", "arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), W=Y"),
-    ("", "Q=step, A/S=gain, ,/.=bandwidth, F=favorite, R=record, [/]=SQL"),
+    ("", "Q step/speed, A/S gain, ,/. bandwidth, F fav, R rec, [] SQL"),
 ]
 
 
@@ -956,6 +1012,6 @@ def draw_help(app):
         d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
                             TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 38
+        y += 36
     draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()

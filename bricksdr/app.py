@@ -14,6 +14,9 @@ Controls (Trimui Brick / Knulli):
    navigates the list, in marker mode the D-pad moves the line —
    that takes priority)
   X cycles the step (underline follows)   L1/R1 gain -/+
+  Hold X (>600 ms) waterfall speed: D-pad up/down changes the
+    row height (1/2/4/8 px per line, taller rows stretch short
+    packets vertically), B or X again exits; menu item too
   L2/R2 channel bandwidth -/+
   Y mode (off/WFM/NFM/AM) — the waterfall also works with sound
   Hold Y (>600 ms) squelch adjustment: D-pad up/down or L2/R2
@@ -30,9 +33,9 @@ Controls (Trimui Brick / Knulli):
   START add the current frequency to Favorites
   MENU record audio to WAV (recordings/, REC + time on screen;
     menu item too) — records what plays, across retunes
-  Last settings (freq/mode/bandwidth/gain/step/squelch) are
-    restored at startup from state.json; an S-meter (SNR in the
-    channel) sits on the spectrum
+  Last settings (freq/mode/bandwidth/gain/step/squelch/zoom/
+    waterfall floor and speed) are restored at startup from
+    state.json; an S-meter (SNR in the channel) sits on the spectrum
   in the menu: Favorites section on top, X deletes the selected favorite
   RDS: in WFM the station name (PS) and RadioText below the frequency
   Favorites scanner (menu): silence 1.5 s / signal 6 s per entry,
@@ -41,7 +44,8 @@ Controls (Trimui Brick / Knulli):
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
-Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step, W=mode, A/S=gain,
+Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step (hold Q=waterfall
+  speed), W=mode, A/S=gain,
   ,/. = channel bandwidth -/+, F=add to Favorites, Delete=delete favorite,
   R=record, [/]=squelch -/+.
 
@@ -66,6 +70,7 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
                      SAMPLE_RATE, SAMPLE_RATE_SLOW, SELFTEST,
                      SQUELCH_DEFAULT_IDX, SQUELCH_LEVELS, STATE_PATH,
                      STEPS, W, WF_FLOOR_DEFAULT, WF_FLOOR_MAX, WF_FLOOR_MIN,
+                     WF_ROW_HEIGHTS, WF_ROW_HEIGHT_DEFAULT_IDX,
                      ZOOM_MIN_RATE, dongle_status,
                      dongle_usb_speed, fmt_squelch, tool_env,
                      zoom_spans_for_speed)
@@ -132,10 +137,15 @@ class BrickSDR:
                                       # (so SELECT+START exits cleanly)
         self.zoom_idx = 0             # spectrum zoom window (hold B)
         self.wf_floor_db = WF_FLOOR_DEFAULT  # waterfall floor above noise
+        self.wf_speed_idx = WF_ROW_HEIGHT_DEFAULT_IDX  # row height (hold X)
         self.zoom_edit = False        # hold B: zoom adjustment overlay
+        self.wf_speed_edit = False    # hold X: waterfall speed overlay
         self._b_press_at = None       # B held since (short/long press)
         self._b_long_fired = False    # long press already handled
         self._b_suppress_release = False
+        self._x_press_at = None       # X held since (short/long press)
+        self._x_long_fired = False    # long press already handled
+        self._x_suppress_release = False
         self._usb_speed = dongle_usb_speed()
         self.squelch_edit = False     # hold Y: squelch adjustment overlay
         self.squelch_edit_mode = None  # mode whose threshold is edited
@@ -190,6 +200,7 @@ class BrickSDR:
         os.makedirs(OUT_DIR, exist_ok=True)
         self._restore_state()
         self.waterfall.floor_db = self.wf_floor_db
+        self.waterfall.set_row_height(self.wf_row_height())
 
     def current_bandwidth(self, mode=None):
         mode = mode or MODES[self.mode_idx]
@@ -232,6 +243,12 @@ class BrickSDR:
                 WF_FLOOR_MAX, float(data["wf_floor_db"])))
         except (KeyError, TypeError, ValueError):
             pass
+        try:
+            self.wf_speed_idx = max(
+                0, min(len(WF_ROW_HEIGHTS) - 1,
+                       int(data["wf_speed_idx"])))
+        except (KeyError, TypeError, ValueError):
+            pass
         for mode in SQUELCH_DEFAULT_IDX:
             try:
                 self.squelch_idx[mode] = max(
@@ -254,6 +271,7 @@ class BrickSDR:
             "squelch_idx": dict(self.squelch_idx),
             "zoom_idx": self.zoom_idx,
             "wf_floor_db": self.wf_floor_db,
+            "wf_speed_idx": self.wf_speed_idx,
         })
 
     def current_squelch_db(self, mode=None):
@@ -338,11 +356,39 @@ class BrickSDR:
         self.save_state_now()
         return self.wf_floor_db
 
+    def wf_row_height(self):
+        """Current waterfall row height in pixels per spectrum line."""
+        idx = max(0, min(len(WF_ROW_HEIGHTS) - 1, self.wf_speed_idx))
+        return WF_ROW_HEIGHTS[idx]
+
+    def adjust_wf_speed(self, delta):
+        """D-pad up/down in waterfall-speed mode: up = taller rows
+        (packets stretched vertically), down = shorter rows.
+        Display-only — no stream restart, history rescaled."""
+        new = max(0, min(len(WF_ROW_HEIGHTS) - 1,
+                         self.wf_speed_idx + delta))
+        if new != self.wf_speed_idx:
+            self.wf_speed_idx = new
+            self.waterfall.set_row_height(self.wf_row_height())
+            self.save_state_now()
+        return self.wf_row_height()
+
+    def enter_wf_speed_edit(self):
+        self.wf_speed_edit = True
+        self.marker_mode = False
+        self.marker_offset = 0
+        self.exit_zoom_edit()
+        self.exit_squelch_edit()
+
+    def exit_wf_speed_edit(self):
+        self.wf_speed_edit = False
+
     def enter_zoom_edit(self):
         self.zoom_edit = True
         self.marker_mode = False
         self.marker_offset = 0
         self.exit_squelch_edit()
+        self.exit_wf_speed_edit()
 
     def exit_zoom_edit(self):
         self.zoom_edit = False
@@ -372,6 +418,7 @@ class BrickSDR:
         self.squelch_edit = True
         self.squelch_edit_mode = mode
         self.exit_zoom_edit()
+        self.exit_wf_speed_edit()
         self.marker_mode = False
         self.marker_offset = 0
 
@@ -400,6 +447,10 @@ class BrickSDR:
             self._y_press_at = None
             self._y_long_fired = True   # release must not cycle the mode
             return
+        if self.wf_speed_edit:
+            self._y_press_at = None
+            self._y_long_fired = True   # B/X exits speed adjustment
+            return
         if self._y_press_at is None:
             self._y_press_at = time.time() if now is None else now
             self._y_long_fired = False
@@ -422,14 +473,23 @@ class BrickSDR:
         if self._y_press_at is not None and not self._y_long_fired \
                 and now - self._y_press_at >= 0.6:
             self._y_long_fired = True
-            if self.state == "waterfall" and not self.squelch_edit:
+            if self.state == "waterfall" and not self.squelch_edit \
+                    and not self.wf_speed_edit:
                 self.enter_squelch_edit()
         if self._b_press_at is not None and not self._b_long_fired \
                 and now - self._b_press_at >= 0.6:
             self._b_long_fired = True
             if self.state == "waterfall" and not self.squelch_edit \
+                    and not self.wf_speed_edit \
                     and not self.scanner.active and not self.zoom_edit:
                 self.enter_zoom_edit()
+        if self._x_press_at is not None and not self._x_long_fired \
+                and now - self._x_press_at >= 0.6:
+            self._x_long_fired = True
+            if self.state == "waterfall" and not self.squelch_edit \
+                    and not self.zoom_edit and not self.scanner.active \
+                    and not self.wf_speed_edit:
+                self.enter_wf_speed_edit()
 
     def b_press(self, now=None):
         """B down. On the waterfall (no scanner/squelch/zoom) start
@@ -438,6 +498,10 @@ class BrickSDR:
         else B is the immediate back/stop it always was."""
         if self.state == "waterfall" and self.zoom_edit:
             self.exit_zoom_edit()
+            self._b_suppress_release = True
+            return
+        if self.state == "waterfall" and self.wf_speed_edit:
+            self.exit_wf_speed_edit()
             self._b_suppress_release = True
             return
         if self.state != "waterfall" or self.squelch_edit \
@@ -463,10 +527,54 @@ class BrickSDR:
         if self.state != "waterfall":
             return
         if held >= 0.6:
-            if not self.squelch_edit and not self.scanner.active:
+            if not self.squelch_edit and not self.wf_speed_edit \
+                    and not self.scanner.active:
                 self.enter_zoom_edit()
         else:
             self.on_back()              # short B: marker toggle/accept
+
+    def cycle_step(self):
+        """Short X: next tuning step (underline follows)."""
+        self.step_idx = (self.step_idx + 1) % len(STEPS)
+
+    def x_press(self, now=None):
+        """X down. On the waterfall start timing: short press =
+        step on release, hold >600 ms = waterfall-speed adjustment.
+        In speed mode X exits at once; while another overlay or the
+        scanner owns the D-pad, X keeps its immediate step action."""
+        if self.state == "waterfall" and self.wf_speed_edit:
+            self.exit_wf_speed_edit()
+            self._x_suppress_release = True
+            return
+        if self.state != "waterfall" or self.squelch_edit \
+                or self.zoom_edit or self.scanner.active:
+            if self.state == "waterfall":
+                self.cycle_step()
+            self._x_suppress_release = True
+            return
+        if self._x_press_at is None:
+            self._x_press_at = time.time() if now is None else now
+            self._x_long_fired = False
+
+    def x_release(self, now=None):
+        if self._x_suppress_release:
+            self._x_suppress_release = False
+            return
+        if self._x_press_at is None:
+            return
+        held = (time.time() if now is None else now) - self._x_press_at
+        self._x_press_at = None
+        if self._x_long_fired:
+            self._x_long_fired = False
+            return
+        if self.state != "waterfall":
+            return
+        if held >= 0.6:
+            if not self.squelch_edit and not self.zoom_edit \
+                    and not self.scanner.active:
+                self.enter_wf_speed_edit()
+        else:
+            self.cycle_step()           # short X: tuning step
 
     def toggle_recording(self):
         if self.recorder.active:
@@ -558,6 +666,11 @@ class BrickSDR:
                     "B/Y done (or hold Y on the waterfall)"
                     % (sql_mode,
                        fmt_squelch(self.squelch_idx[sql_mode]))})
+        items.append({
+            "title": "Waterfall speed", "kind": "waterfall_speed",
+            "desc": "%d px/line — D-pad up/down row height, B/X done "
+                    "(or hold X on the waterfall)"
+                    % self.wf_row_height()})
         items.append({
             "title": "Help / button map", "kind": "help",
             "desc": "what every button does"})
@@ -760,6 +873,7 @@ class BrickSDR:
         self.waterfall.paused = False
         self.exit_squelch_edit()
         self.exit_zoom_edit()
+        self.exit_wf_speed_edit()
         self.marker_mode = False
         self.marker_offset = 0
         self.freq = item["freq"]
@@ -818,6 +932,11 @@ class BrickSDR:
         if item["kind"] == "squelch":
             self.state = "waterfall"
             self.enter_squelch_edit()
+            self.start_stream(delay=0.05)
+            return
+        if item["kind"] == "waterfall_speed":
+            self.state = "waterfall"
+            self.enter_wf_speed_edit()
             self.start_stream(delay=0.05)
             return
         if item["kind"] == "help":
@@ -970,6 +1089,7 @@ class BrickSDR:
         if self.state == "waterfall":
             self.scanner.stop()         # A ends the scanner and opens the menu
             self.exit_zoom_edit()       # A leaves zoom and opens the menu
+            self.exit_wf_speed_edit()   # A leaves speed edit and opens menu
             self.marker_mode = False    # A cancels the marker and opens the menu
             self.marker_offset = 0
             self.stop_stream()
@@ -982,6 +1102,8 @@ class BrickSDR:
     def on_back(self):        # B: marker/back, NEVER exits the app
         if self.zoom_edit:
             self.exit_zoom_edit()
+        elif self.wf_speed_edit:
+            self.exit_wf_speed_edit()
         elif self.squelch_edit:
             self.exit_squelch_edit()
         elif self.state == "help":
@@ -1030,6 +1152,9 @@ class BrickSDR:
         if self.squelch_edit and self.state == "waterfall":
             if dy:
                 self.adjust_squelch(dy)
+        elif self.wf_speed_edit and self.state == "waterfall":
+            if dy:
+                self.adjust_wf_speed(dy)  # up = taller rows
         elif self.zoom_edit and self.state == "waterfall":
             if dx:
                 self.adjust_zoom(dx)    # right = in, left = out
@@ -1098,8 +1223,8 @@ class BrickSDR:
                                        self.gain_idx + (1 if btn == 9 else -1)))
             self.adsb.start(GAINS[self.gain_idx])
         elif self.state == "waterfall":
-            if btn == 6:                      # X: step
-                self.step_idx = (self.step_idx + 1) % len(STEPS)
+            if btn == 6:                      # X: short=step, hold=speed
+                self.x_press()
             elif btn == 7:                    # Y: short = mode, hold = squelch
                 self.y_press()
             elif btn == 8:                    # L1: gain -
@@ -1181,6 +1306,8 @@ class BrickSDR:
             elif k == pygame.K_DELETE:
                 self.on_button(6)       # delete favorite (in menu)
         elif event.type == pygame.KEYUP:
+            if event.key == pygame.K_q:
+                self.x_release()
             if event.key == pygame.K_w:
                 self.y_release()
             if event.key in (pygame.K_ESCAPE, pygame.K_x, pygame.K_b):
@@ -1204,6 +1331,8 @@ class BrickSDR:
                 self.on_button(event.button)
         elif event.type == pygame.JOYBUTTONUP:
             self._buttons_held.discard(event.button)
+            if event.button == 6:
+                self.x_release()
             if event.button == 7:
                 self.y_release()
             if event.button == 4:
@@ -1230,14 +1359,16 @@ class BrickSDR:
             tuple(sorted(self.squelch_idx.items())),
             wf.squelch_open,
             None if wf.channel_db is None else round(wf.channel_db),
-            self.zoom_idx, self.wf_floor_db, self.marker_mode,
+            self.zoom_idx, self.wf_floor_db, self.wf_speed_idx,
+            self.marker_mode,
             self.marker_offset, self.paused, self.tuning,
             self.dongle_txt, wf.error, wf.audio_error,
             self.audio.status, self.audio.error,
             self.scanner.active, self.scanner.index,
             self.recorder.active, int(self.recorder.elapsed),
             self.fav_msg, time.time() < self.fav_msg_until,
-            self.squelch_edit, self.zoom_edit, self.menu_sel,
+            self.squelch_edit, self.zoom_edit, self.wf_speed_edit,
+            self.menu_sel,
             rds.ps, rds.rt, rds.pi, rds.pty,
             wf.sample_rate, wf.view_span, round(wf.fps),
             len(self.favorites.items),
