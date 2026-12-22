@@ -43,6 +43,18 @@ NODE_TYPES = {0: "node", 1: "companion", 2: "repeater", 3: "room",
               4: "sensor"}
 
 
+def airtime_ms(length):
+    """Estimated LoRa time on air for a packet: SF8, BW 62.5 kHz
+    (symbol 4.096 ms), CR 4/8, explicit header, CRC on,
+    32-symbol preamble.  Standard Semtech formula; an estimate,
+    shown with a ~ on the frame detail screen."""
+    sf, bw = 8, 62_500
+    sym_ms = (1 << sf) / bw * 1000.0
+    payload_syms = 8 + max(
+        0, -(-(8 * length - 4 * sf + 28 + 16) // (4 * sf)) * 8)
+    return (32 + 4.25 + payload_syms) * sym_ms
+
+
 def _parse_advert(payload):
     """ADVERT payload -> dict(pubkey, name, node_type, lat, lon)
     or None."""
@@ -84,7 +96,11 @@ def parse_packet(data, contacts=None):
            "hash_size": 1, "path": [], "path_labels": [],
            "payload_len": 0, "title": "packet", "detail": "",
            "transport": None, "sender_label": "", "dest_label": "",
-           "sender_key": "", "dest_hash": "", "src_hash": ""}
+           "sender_key": "", "dest_hash": "", "src_hash": "",
+           "header": data[0] if data else 0, "ptype": -1,
+           "route_code": -1, "payload_offset": 0,
+           "channel_hash": "", "advert": None,
+           "airtime_ms": airtime_ms(len(data)) if data else 0}
     if not data:
         return out
     header = data[0]
@@ -92,6 +108,7 @@ def parse_packet(data, contacts=None):
     ptype = (header >> 2) & 0x0F
     out["route"] = ROUTE_NAMES.get(route, "ROUTE_%d" % route)
     out["type"] = PAYLOAD_NAMES.get(ptype, "TYPE_%d" % ptype)
+    out["ptype"], out["route_code"] = ptype, route
     out["version"] = header >> 6
     pos = 1
     if route in (0, 3):                     # transport codes present
@@ -123,6 +140,7 @@ def parse_packet(data, contacts=None):
         out["path_labels"] = list(out["path"])
     payload = data[pos:]
     out["payload_len"] = len(payload)
+    out["payload_offset"] = pos
 
     def label(prefix, types=None):
         if contacts is not None and len(contacts):
@@ -151,6 +169,7 @@ def parse_packet(data, contacts=None):
     detail_parts = []
     if ptype == 4:
         advert = _parse_advert(payload)
+        out["advert"] = advert
         if advert:
             out["sender_key"] = advert["pubkey"]
             contact = None
@@ -181,6 +200,7 @@ def parse_packet(data, contacts=None):
                 if b]
         detail_parts.append(" · ".join(bits + ["enc"]))
     elif ptype in (5, 6) and len(payload) >= 1:
+        out["channel_hash"] = "%02x" % payload[0]
         detail_parts.append("channel %02x  enc" % payload[0])
     elif ptype == 7 and len(payload) >= 1:
         # ANON_REQ: dest hash, then the sender's full public key

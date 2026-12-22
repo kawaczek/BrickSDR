@@ -57,7 +57,10 @@ MENU_FUNCS = [
      "kind": "meshcore"},
     {"id": "meshcore_contacts", "title": "MeshCore contacts",
      "desc": "local contact list: filter companion/repeater/room, "
-             "node details", "kind": "contacts"},
+             "node details, A opens the map", "kind": "contacts"},
+    {"id": "meshcore_map", "title": "MeshCore map (offline)",
+     "desc": "local OSM tiles + known nodes: repeaters by default, "
+             "Y filter, A nearest point", "kind": "map"},
     {"id": "meshcore", "title": "MeshCore scan 869.3–869.9",
      "desc": "rtl_power 60 s, peak-hold spectrum", "kind": "scan",
      "args": ["-f", "869.3M:869.9M:1k", "-g", "40", "-i", "5", "-e", "60"],

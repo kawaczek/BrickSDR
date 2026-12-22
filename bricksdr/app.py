@@ -43,10 +43,17 @@ Controls (Trimui Brick / Knulli):
     A menu
   ADS-B decoder (menu): aircraft 1090 MHz, L1/R1 gain, B menu
   MeshCore decoder (menu): LoRa SF8 frames 869.618 MHz, L1/R1 gain,
-    A contacts (names from local meshcore-contacts.json), B menu
-  MeshCore contacts (menu / A in decoder): D-pad up/down select,
-    left/right filter companion/repeater/room/sensor, X sort
-    name/recent, L1/R1 page, B back
+    D-pad up/down select frame, A frame details (candidates, path,
+    metrics, airtime, hex; D-pad scrolls, B back), hold A contacts
+    (names from local meshcore-contacts.json), B menu
+  MeshCore contacts (menu / hold A in decoder): D-pad up/down
+    select, left/right filter companion/repeater/room/sensor,
+    X sort name/recent, L1/R1 page, A map at the selected node,
+    B back
+  MeshCore map (menu / A in contacts): offline OSM tiles from
+    maps/ + known nodes (repeaters by default), D-pad pan,
+    L1/R1 or X zoom, Y type filter, A nearest point details,
+    B back (home = FG-ZAW01-RPT origin marker)
   SELECT pause waterfall and sound (IQ stream stopped,
     SELECT again resumes)   SELECT+START exit the app
 Keyboard: arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), Q=step (hold Q=waterfall
@@ -82,6 +89,7 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
 from .adsb import AdsbDecoder
 from .contacts import CONTACT_FILTERS, ContactBook
 from .decoder433 import Decoder433
+from .mapview import MapView
 from .meshcore import MeshcoreDecoder
 from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
@@ -122,7 +130,7 @@ class BrickSDR:
             self.W, self.H = w, h
         self.fonts = ui.Fonts()
         self.running = True
-        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore|contacts|help
+        self.state = "waterfall"     # waterfall|menu|running|text|spectrum|decoder|adsb|meshcore|meshcore_detail|contacts|map|help
         self.dongle_ok, self.dongle_txt = dongle_status()
 
         # SDR
@@ -169,6 +177,12 @@ class BrickSDR:
         self.contacts_recent = False  # sort: name A-Z / recent first
         self.contacts_return = "menu"
         self.meshcore = MeshcoreDecoder(self.contacts)
+        self.meshcore_sel_ref = None   # selected frame (dict) or None=newest
+        self.meshcore_detail_frame = None
+        self.meshcore_detail_scroll = 0
+        self._a_press_at = None        # A held in decoder (short/long)
+        self._a_long_fired = False
+        self.map_view = MapView(self.contacts)
         self.scanner = FavoriteScanner()
 
         # Favorites (Frequency Manager) + toast message
@@ -483,6 +497,11 @@ class BrickSDR:
 
     def poll_long_press(self, now=None):
         now = time.time() if now is None else now
+        if self._a_press_at is not None and not self._a_long_fired \
+                and now - self._a_press_at >= 0.6:
+            self._a_long_fired = True
+            if self.state == "meshcore":
+                self.open_contacts("meshcore")
         if self._y_press_at is not None and not self._y_long_fired \
                 and now - self._y_press_at >= 0.6:
             self._y_long_fired = True
@@ -763,6 +782,39 @@ class BrickSDR:
                 self.contacts_sel = max(
                     0, min(len(items) - 1, self.contacts_sel - dy))
 
+    # ---------- MeshCore frame selection / details / map ----------
+    def meshcore_selected(self):
+        frames = self.meshcore.frames
+        if not frames:
+            return None
+        if self.meshcore_sel_ref is not None and \
+                any(fr is self.meshcore_sel_ref for fr in frames):
+            return self.meshcore_sel_ref
+        return frames[-1]
+
+    def meshcore_nav(self, dy):
+        rev = list(reversed(self.meshcore.frames))
+        if not rev or not dy:
+            return
+        sel = self.meshcore_selected()
+        idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+        # list is newest-first: D-pad down (dy=-1) moves to older
+        idx = max(0, min(len(rev) - 1, idx - dy))
+        self.meshcore_sel_ref = rev[idx]
+
+    def open_frame_detail(self):
+        frame = self.meshcore_selected()
+        if frame is None:
+            self.open_contacts("meshcore")
+            return
+        self.meshcore_detail_frame = frame
+        self.meshcore_detail_scroll = 0
+        self.state = "meshcore_detail"
+
+    def open_map(self, return_to, center=None):
+        self.map_view.open(return_to, center)
+        self.state = "map"
+
     # ---------- stream: waterfall + audio from a single IQ ----------
     def start_stream(self, delay=0.4):
         """Request a stream (re)start after debounce; does not block the UI.
@@ -982,6 +1034,9 @@ class BrickSDR:
         if item["kind"] == "contacts":
             self.open_contacts("menu")
             return
+        if item["kind"] == "map":
+            self.open_map("menu")
+            return
         if item["kind"] in ("preset", "favorite"):
             self.scanner.stop()
             self.apply_tuning_item(item)
@@ -1013,6 +1068,7 @@ class BrickSDR:
                                 self.meshcore.error])
                 return
             self.job = item
+            self.meshcore_sel_ref = None
             self.state = "meshcore"
             return
         if item["kind"] == "decoder":
@@ -1150,8 +1206,47 @@ class BrickSDR:
             self._clamp_menu_sel()
             self.start_job(self.menu_items()[self.menu_sel])
         elif self.state == "meshcore":
-            # contacts over the live decoder; frames keep arriving
+            self.open_frame_detail()
+        elif self.state == "contacts":
+            items = self.contacts_visible()
+            center = None
+            if items:
+                c = items[max(0, min(len(items) - 1,
+                                     self.contacts_sel))]
+                if c["lat"] is not None:
+                    center = (c["lat"], c["lon"])
+            self.open_map("contacts", center)
+        elif self.state == "map":
+            mv = self.map_view
+            mv.selected = mv.nearest()
+            mv.detail_open = not mv.detail_open \
+                and mv.selected is not None
+
+    def a_press(self, now=None):
+        """A down.  In the MeshCore decoder A is timed: short =
+        frame details on release, hold >600 ms = contacts over
+        the live decoder.  Everywhere else A acts at once."""
+        if self.state != "meshcore":
+            self.on_action()
+            return
+        if self._a_press_at is None:
+            self._a_press_at = time.time() if now is None else now
+            self._a_long_fired = False
+
+    def a_release(self, now=None):
+        if self._a_press_at is None:
+            return
+        held = (time.time() if now is None else now) - self._a_press_at
+        self._a_press_at = None
+        if self._a_long_fired:
+            self._a_long_fired = False
+            return
+        if self.state != "meshcore":
+            return
+        if held >= 0.6:
             self.open_contacts("meshcore")
+        else:
+            self.open_frame_detail()
 
     def on_back(self):        # B: marker/back, NEVER exits the app
         if self.zoom_edit:
@@ -1162,6 +1257,12 @@ class BrickSDR:
             self.exit_squelch_edit()
         elif self.state == "help":
             self.state = "menu"
+        elif self.state == "meshcore_detail":
+            self.state = "meshcore"
+        elif self.state == "map" and self.map_view.detail_open:
+            self.map_view.detail_open = False
+        elif self.state == "map":
+            self.state = self.map_view.return_to
         elif self.state == "contacts":
             self.state = self.contacts_return
         elif self.state == "waterfall" and self.scanner.active:
@@ -1246,6 +1347,13 @@ class BrickSDR:
                 # up/down changes the underlined digit's value
                 # up/down (with carry)
                 self.tune(dy * step)
+        elif self.state == "meshcore" and dy:
+            self.meshcore_nav(dy)
+        elif self.state == "meshcore_detail" and dy:
+            self.meshcore_detail_scroll = max(
+                0, self.meshcore_detail_scroll - dy * 3)
+        elif self.state == "map" and (dx or dy):
+            self.map_view.pan(dx, dy, self.W, self.H - 66 - 46)
         elif self.state == "contacts":
             self.contacts_nav(dx, dy)
         elif self.state == "menu" and dy:
@@ -1262,7 +1370,7 @@ class BrickSDR:
     def on_button(self, btn):
         # 4=B 5=A 6=X 7=Y 8=L1 9=R1 10=L2 11=R2 12=Menu 13=Start 14=Select
         if btn == 5:
-            self.on_action()
+            self.a_press()
         elif btn == 4:
             self.b_press()
         elif btn == 13 and 14 not in self._buttons_held:
@@ -1284,6 +1392,12 @@ class BrickSDR:
                 self.contacts_sel = max(
                     0, min(len(items) - 1,
                            self.contacts_sel + (9 if btn == 9 else -9)))
+        elif self.state == "map" and btn in (8, 9):
+            self.map_view.set_zoom(1 if btn == 9 else -1)
+        elif self.state == "map" and btn == 6:
+            self.map_view.set_zoom(1)          # X: zoom in
+        elif self.state == "map" and btn == 7:
+            self.map_view.cycle_filter()       # Y: node type filter
         elif self.state in ("adsb", "meshcore") and btn in (8, 9):
             # L1/R1 decoder gain (restarts the decoder pipeline)
             self.gain_idx = max(0, min(len(GAINS) - 1,
@@ -1291,6 +1405,7 @@ class BrickSDR:
             if self.state == "adsb":
                 self.adsb.start(GAINS[self.gain_idx])
             else:
+                self.meshcore_sel_ref = None
                 self.meshcore.start(GAINS[self.gain_idx])
         elif self.state == "waterfall":
             if btn == 6:                      # X: short=step, hold=speed
@@ -1350,7 +1465,7 @@ class BrickSDR:
                 self._keys_held.add(k)
                 self._nav_press(*self._ARROWS[k])
             elif k in (pygame.K_RETURN, pygame.K_z):
-                self.on_action()
+                self.a_press()
             elif k in (pygame.K_ESCAPE, pygame.K_x, pygame.K_b):
                 self.b_press()
             elif k == pygame.K_q:
@@ -1376,6 +1491,8 @@ class BrickSDR:
             elif k == pygame.K_DELETE:
                 self.on_button(6)       # delete favorite (in menu)
         elif event.type == pygame.KEYUP:
+            if event.key in (pygame.K_RETURN, pygame.K_z):
+                self.a_release()
             if event.key == pygame.K_q:
                 self.x_release()
             if event.key == pygame.K_w:
@@ -1401,6 +1518,8 @@ class BrickSDR:
                 self.on_button(event.button)
         elif event.type == pygame.JOYBUTTONUP:
             self._buttons_held.discard(event.button)
+            if event.button == 5:
+                self.a_release()
             if event.button == 6:
                 self.x_release()
             if event.button == 7:
@@ -1440,6 +1559,12 @@ class BrickSDR:
             self.squelch_edit, self.zoom_edit, self.wf_speed_edit,
             self.menu_sel, self.contacts_sel, self.contacts_filter,
             self.contacts_recent, len(self.contacts),
+            id(self.meshcore_selected()),
+            self.meshcore_detail_scroll,
+            round(self.map_view.lat, 5), round(self.map_view.lon, 5),
+            self.map_view.zoom, self.map_view.filter_idx,
+            self.map_view.detail_open,
+            (self.map_view.selected or {}).get("name"),
             rds.ps, rds.rt, rds.pi, rds.pty,
             wf.sample_rate, wf.view_span, round(wf.fps),
             len(self.favorites.items),
@@ -1462,6 +1587,10 @@ class BrickSDR:
             ui.draw_adsb(self)
         elif self.state == "meshcore":
             ui.draw_meshcore(self)
+        elif self.state == "meshcore_detail":
+            ui.draw_frame_detail(self)
+        elif self.state == "map":
+            ui.draw_map(self)
         elif self.state == "contacts":
             ui.draw_contacts(self)
         elif self.state == "help":
@@ -1497,7 +1626,7 @@ class BrickSDR:
                     self.poll_job()
                 if self.state == "adsb":
                     self.adsb.poll_error()
-                if self.state == "meshcore":
+                if self.state in ("meshcore", "meshcore_detail"):
                     self.meshcore.poll_error()
                 self.poll_scanner()
                 if self.state == "waterfall" and not self.tuning \
@@ -1512,7 +1641,8 @@ class BrickSDR:
                 # Streaming screens (decoder/ADS-B/job) always draw.
                 now = time.time()
                 if self.state in ("waterfall", "menu", "help",
-                                  "contacts") \
+                                  "contacts", "map",
+                                  "meshcore_detail") \
                         and not had_event:
                     sig = self._draw_signature()
                     if sig == last_sig and now - last_draw_at < 0.25:

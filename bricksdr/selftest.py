@@ -569,13 +569,20 @@ def run_selftest(app):
     app.meshcore.crc_fail = 1
     app.meshcore.preambles = 3
     app.meshcore.error = ""
+    _anon_hex = (bytes([0x1E, 0x00, 0x99]) +
+                 bytes.fromhex("7383deda8bb4" + "33" * 26) +
+                 bytes(32)).hex()
     app.meshcore.frames = [
         dict(_adv, when="19:40:01", crc_ok=True, len=115,
-             snr_db=17.7, level_dbfs=-22.7, cfo_hz=870, hex=""),
+             snr_db=17.7, level_dbfs=-22.7, cfo_hz=870,
+             hex=(bytes([0x11, 0x80]) + _adv_payload).hex()),
         dict(_req, when="19:40:22", crc_ok=True, len=32,
-             snr_db=18.8, level_dbfs=-31.0, cfo_hz=675, hex=""),
+             snr_db=18.8, level_dbfs=-31.0, cfo_hz=675,
+             hex="0145860d2021ee8cc528839a"
+                 "b9559b54931915a87baed9a88371f68c0cdf60cd"),
         dict(_anon, when="19:45:09", crc_ok=True, len=69,
-             snr_db=16.5, level_dbfs=0.0, cfo_hz=877, hex=""),
+             snr_db=16.5, level_dbfs=0.0, cfo_hz=877,
+             hex=_anon_hex),
     ]
     app.state = "meshcore"
     ui.draw_meshcore(app)
@@ -583,9 +590,33 @@ def run_selftest(app):
     print("selftest: meshcore parse=%s frames=%d "
           "-> /tmp/bricksdr-selftest-meshcore.png"
           % (ok_mc_parse, len(app.meshcore.frames)))
-    # contacts screen: A from the decoder, filter + scroll + sort,
-    # B back to the decoder
-    app.on_action()
+    # frame details: D-pad selects an older frame, short A opens
+    # details (candidates/path/metrics/hex), D-pad scrolls, B back;
+    # hold A opens contacts over the live decoder
+    app.on_nav(0, -1)                      # down: older frame (REQ)
+    ok_detail = app.meshcore_selected()["type"] == "REQ"
+    app.a_press(now=1000.0)
+    app.a_release(now=1000.1)              # short A: details
+    ok_detail = ok_detail and app.state == "meshcore_detail" and \
+        app.meshcore_detail_frame["type"] == "REQ" and \
+        app.meshcore_detail_frame["airtime_ms"] > 100
+    app.on_nav(0, -1)                      # scroll down
+    ok_detail = ok_detail and app.meshcore_detail_scroll > 0
+    ui.draw_frame_detail(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-frame-detail.png")
+    app.on_back()
+    ok_detail = ok_detail and app.state == "meshcore"
+    app.on_nav(0, 1)                       # up: back to newest
+    ok_detail = ok_detail and \
+        app.meshcore_selected()["type"] == "ANON_REQ"
+    print("selftest: frame detail=%s "
+          "-> /tmp/bricksdr-selftest-frame-detail.png" % ok_detail)
+    # contacts screen: hold A from the decoder, filter + scroll +
+    # sort, B back to the decoder
+    app.a_press(now=2000.0)
+    app.poll_long_press(now=2000.7)        # hold A: contacts
+    app.a_release(now=2000.8)
     ok_contacts = app.state == "contacts" and \
         app.contacts_return == "meshcore" and len(app.contacts) == 4
     app.on_nav(1, 0)                       # filter: companion
@@ -600,6 +631,49 @@ def run_selftest(app):
     ok_contacts = ok_contacts and app.state == "meshcore"
     print("selftest: contacts=%s -> /tmp/bricksdr-selftest-contacts.png"
           % ok_contacts)
+    # offline map: synthetic tiles on disk, repeater points by
+    # default, pan/zoom/filter, A nearest details, B closes/back
+    import os as _os
+    from .mapview import latlon_to_world as _ll2w
+    _tile_root = "/tmp/bricksdr-selftest-maps"
+    for _z in (10, 11, 12):
+        _wx, _wy = _ll2w(52.7234, 15.2451, _z)
+        for _dx in (-1, 0, 1):
+            for _dy in (-1, 0, 1):
+                _tx, _ty = int(_wx // 256) + _dx, int(_wy // 256) + _dy
+                _dir = _os.path.join(_tile_root, str(_z), str(_tx))
+                _os.makedirs(_dir, exist_ok=True)
+                _surf = pygame.Surface((256, 256))
+                _surf.fill((232, 238, 220))
+                pygame.draw.line(_surf, (180, 190, 170),
+                                 (0, 128), (256, 128), 6)
+                pygame.draw.line(_surf, (170, 200, 230),
+                                 (0, 200), (256, 160), 10)
+                pygame.image.save(
+                    _surf, _os.path.join(_dir, "%d.png" % _ty))
+    app.map_view.tiles.root = _tile_root
+    app.map_view.tiles._cache.clear()
+    app.map_view.tiles._missing.clear()
+    app.open_map("menu")
+    ok_map = app.state == "map" and app.map_view.zoom == 11 and \
+        len(app.map_view.points()) == 1 and \
+        app.map_view.selected["name"] == "FG-ZAW01-RPT"
+    app.on_nav(1, 0)                       # pan east
+    app.on_button(9)                       # R1: zoom in
+    ok_map = ok_map and app.map_view.zoom == 12
+    app.on_button(7)                       # Y: filter All
+    ok_map = ok_map and len(app.map_view.points()) == 2
+    app.on_action()                        # A: nearest details
+    ok_map = ok_map and app.map_view.detail_open
+    ui.draw_map(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-map.png")
+    app.on_back()                          # B: close details
+    ok_map = ok_map and not app.map_view.detail_open and \
+        app.state == "map"
+    app.on_back()                          # B: back to menu
+    ok_map = ok_map and app.state == "menu"
+    print("selftest: map=%s -> /tmp/bricksdr-selftest-map.png"
+          % ok_map)
 
     # squelch + recording + state + S-meter (no dongle needed):
     # short Y cycles mode, hold Y opens squelch adjustment

@@ -21,6 +21,8 @@ from .config import (ACCENT, BG, BORDER, CENTER, CHAN_FILL, DIGIT_BG,
                      fmt_bandwidth, fmt_freq, fmt_span, fmt_squelch,
                      fmt_step)
 from .contacts import CONTACT_FILTERS, CONTACT_TYPES
+from .mapview import (HOME_COLOR, MAP_FILTERS, TILE, TYPE_COLORS,
+                      latlon_to_world, meters_per_pixel)
 
 
 class _CachedFont:
@@ -860,13 +862,21 @@ def draw_meshcore(app):
             "A quiet mesh can take a while — send a test ping from "
             "a node or wait for an advert/relay copy.", True, MUTED),
             (48, 242))
+    # newest first; the window follows the D-pad selection
+    rev = list(reversed(dec.frames))
+    sel = app.meshcore_selected()
+    sel_idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+    start = max(0, min(sel_idx - 2, len(rev) - 6)) if rev else 0
     y = 148
-    for frame in reversed(dec.frames[-6:]):
+    for frame in rev[start:start + 6]:
         if y > app.H - 140:
             break
         rect = pygame.Rect(36, y, app.W - 72, 84)
-        pygame.draw.rect(s, PANEL, rect, border_radius=5)
-        pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
+        pygame.draw.rect(s, PANEL_SEL if frame is sel else PANEL,
+                         rect, border_radius=5)
+        pygame.draw.rect(s, ACCENT if frame is sel else BORDER,
+                         rect, 3 if frame is sel else 1,
+                         border_radius=5)
         bar = GREEN if frame["crc_ok"] else RED
         pygame.draw.rect(s, bar, (36, y, 6, 84))
         title = "%s   %s   %s" % (frame["when"], frame["title"],
@@ -904,8 +914,276 @@ def draw_meshcore(app):
         s.blit(fit_text(f.footer, "  ".join(parts),
                         app.W - 72 - 48, MUTED)[0], (60, y + 58))
         y += 94
-    draw_footer(app, "[A] contacts  [L1/R1] gain  [B] back to menu  "
+    draw_footer(app, "[D-pad] select  [A] details  [hold A] contacts  "
+                     "[L1/R1] gain  [B] menu")
+    flip()
+
+
+def _candidate_lines(app, prefix, types=None):
+    """Contact candidates for a hash, one display line each:
+    name (type, distance, key prefix, position).  A 1-byte hash
+    often matches several contacts — all are shown, nearest
+    first, never guessed."""
+    book = app.contacts
+    if not prefix or not len(book):
+        return []
+    lines = []
+    for c in book.candidates(prefix, types=types):
+        bits = [book.describe(c), "key %s" % c["key"][:8]]
+        if c["lat"] is not None:
+            bits.append("%.5f, %.5f" % (c["lat"], c["lon"]))
+        lines.append("  - %s  (%s)" % (c["name"], ", ".join(bits)))
+    return lines
+
+
+def draw_frame_detail(app):
+    """One MeshCore frame in full: candidates, path, metrics,
+    airtime and the raw hex.  D-pad up/down scrolls; frames keep
+    arriving in the background."""
+    draw_header(app, "MeshCore frame details")
+    s, f = app.screen, app.fonts
+    frame = app.meshcore_detail_frame or app.meshcore_selected()
+    if frame is None:
+        s.blit(f.lg.render("No frame selected", True, MUTED),
+               (48, 190))
+        draw_footer(app, "[B] back to frames  [SEL+START] exit")
+        flip()
+        return
+    crc = "CRC OK" if frame["crc_ok"] else "CRC FAIL"
+    stat = "%s   %s   %s   %s" % (frame["when"], frame["type"],
+                                  frame["route"], crc)
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72,
+                    GREEN if frame["crc_ok"] else RED)[0], (36, 80))
+    lines = []
+    lines.append("Header 0x%02x  version %d  route %s  type %s"
+                 % (frame.get("header", 0), frame.get("version", 0),
+                    frame["route"], frame["type"]))
+    if frame.get("transport"):
+        lines.append("Transport scope %04x / %04x"
+                     % frame["transport"])
+    if frame.get("sender_key"):
+        lines.append("Sender key %s…" % frame["sender_key"][:16])
+        lines.extend(_candidate_lines(app, frame["sender_key"]))
+    elif frame.get("src_hash"):
+        lines.append("Sender hash %s (%s)"
+                     % (frame["src_hash"],
+                        frame.get("sender_label") or "?"))
+        lines.extend(_candidate_lines(app, frame["src_hash"]))
+    if frame.get("dest_hash"):
+        lines.append("Destination hash %s (%s)"
+                     % (frame["dest_hash"],
+                        frame.get("dest_label") or "?"))
+        lines.extend(_candidate_lines(app, frame["dest_hash"]))
+    if frame.get("channel_hash"):
+        lines.append("Channel hash %s (encrypted channel message)"
+                     % frame["channel_hash"])
+    advert = frame.get("advert")
+    if advert:
+        lines.append("Advert: %s  (%s)"
+                     % (advert.get("name") or "?",
+                        advert.get("node_type") or "node"))
+        if advert.get("lat") is not None:
+            lines.append("    position %.5f, %.5f"
+                         % (advert["lat"], advert["lon"]))
+    lines.append("Path: %d hops, %d-byte hashes"
+                 % (frame["hops"], frame["hash_size"]))
+    labels = frame.get("path_labels") or frame["path"]
+    for i, (h, label) in enumerate(zip(frame["path"], labels), 1):
+        lines.append("    %d. %s  [%s]" % (i, label, h))
+        cands = _candidate_lines(app, h, types=(2, 3))
+        if len(cands) > 1:
+            lines.extend("  " + c for c in cands)
+    metrics = ["length %d B" % frame["len"],
+               "payload %d B" % frame["payload_len"],
+               "airtime ~%.0f ms" % frame.get("airtime_ms", 0)]
+    if frame.get("snr_db") is not None:
+        metrics.append("SNR %.1f dB" % frame["snr_db"])
+    if frame.get("level_dbfs") is not None:
+        metrics.append("level %.0f dBFS" % frame["level_dbfs"])
+    if frame.get("cfo_hz") is not None:
+        metrics.append("CFO %+d Hz" % frame["cfo_hz"])
+    metrics.append(crc)
+    lines.append("  ·  ".join(metrics))
+    if frame["detail"]:
+        lines.append(frame["detail"].replace("  ", " "))
+    raw = frame.get("hex") or ""
+    if raw:
+        lines.append("Packet hex (%d B):" % (len(raw) // 2))
+        grouped = " ".join(raw[i:i + 2]
+                           for i in range(0, len(raw), 2))
+        lines.extend("    " + ln for ln in
+                     _wrap(grouped, app.W - 120, f.mono_sm))
+        payload_hex = raw[frame.get("payload_offset", 0) * 2:]
+        if payload_hex and payload_hex != raw:
+            lines.append("Payload hex (%d B, encrypted where "
+                         "applicable):" % (len(payload_hex) // 2))
+            grouped = " ".join(payload_hex[i:i + 2] for i in
+                               range(0, len(payload_hex), 2))
+            lines.extend("    " + ln for ln in
+                         _wrap(grouped, app.W - 120, f.mono_sm))
+    # scrollable text area
+    area = pygame.Rect(36, 118, app.W - 72, app.H - 118 - 56)
+    pygame.draw.rect(s, SPEC_BG, area, border_radius=5)
+    pygame.draw.rect(s, BORDER, area, 1, border_radius=5)
+    wrapped = []
+    for ln in lines:
+        wrapped.extend(_wrap(ln, area.width - 40, f.mono_sm)
+                       or [""])
+    rows = (area.height - 20) // 24
+    scroll = max(0, min(app.meshcore_detail_scroll,
+                        max(0, len(wrapped) - rows)))
+    app.meshcore_detail_scroll = scroll
+    y = area.y + 10
+    for ln in wrapped[scroll:scroll + rows]:
+        s.blit(f.mono_sm.render(ln, True, TEXT), (area.x + 20, y))
+        y += 24
+    if len(wrapped) > rows:
+        bar_h = max(24, area.height * rows // len(wrapped))
+        bar_y = area.y + (area.height - bar_h) * scroll // \
+            max(1, len(wrapped) - rows)
+        pygame.draw.rect(s, ACCENT,
+                         (area.right - 8, bar_y, 4, bar_h))
+    draw_footer(app, "[D-pad up/down] scroll  [B] back to frames  "
                      "[SEL+START] exit")
+    flip()
+
+
+def draw_map(app):
+    """Offline map: local OSM tiles, contact points by type,
+    home marker, scale bar and OSM attribution."""
+    draw_header(app, "MeshCore map — offline")
+    s, f = app.screen, app.fonts
+    mv = app.map_view
+    area = pygame.Rect(0, 66, app.W, app.H - 66 - 46)
+    s.set_clip(area)
+    s.fill((24, 30, 38), area)
+    cx, cy = latlon_to_world(mv.lat, mv.lon, mv.zoom)
+    left, top = cx - area.width / 2.0, cy - area.height / 2.0
+    tx0, ty0 = int(left // TILE), int(top // TILE)
+    tx1 = int((left + area.width) // TILE)
+    ty1 = int((top + area.height) // TILE)
+    for tx in range(tx0, tx1 + 1):
+        for ty in range(ty0, ty1 + 1):
+            surf = mv.tiles.get(mv.zoom, tx, ty)
+            if surf is not None:
+                s.blit(surf, (area.x + tx * TILE - left,
+                              area.y + ty * TILE - top))
+    # contact points
+    pts = mv.points()
+    radius = 6 if mv.zoom >= 11 else 4
+    visible = 0
+    for c in pts:
+        x, y = mv.project(c["lat"], c["lon"], area.width,
+                          area.height)
+        x, y = area.x + x, area.y + y
+        if not (area.x - 8 <= x <= area.right + 8
+                and area.y - 8 <= y <= area.bottom + 8):
+            continue
+        visible += 1
+        pygame.draw.circle(s, TYPE_COLORS.get(c["type"], TEXT),
+                           (int(x), int(y)), radius)
+        pygame.draw.circle(s, (10, 12, 16), (int(x), int(y)),
+                           radius, 1)
+    # home / origin marker
+    home = mv.home()
+    if home is not None:
+        hx, hy = mv.project(home[0], home[1], area.width,
+                            area.height)
+        hx, hy = int(area.x + hx), int(area.y + hy)
+        if area.collidepoint(hx, hy):
+            pygame.draw.circle(s, HOME_COLOR, (hx, hy), 10, 3)
+            pygame.draw.line(s, HOME_COLOR, (hx - 14, hy),
+                             (hx + 14, hy), 2)
+            pygame.draw.line(s, HOME_COLOR, (hx, hy - 14),
+                             (hx, hy + 14), 2)
+            label = f.value_sm.render("HOME %s" % home[2], True,
+                                      HOME_COLOR)
+            s.blit(label, (hx + 16, hy + 14))
+    # selected (nearest to center) point ring + label
+    sel = mv.selected
+    if sel is not None and sel["lat"] is not None:
+        x, y = mv.project(sel["lat"], sel["lon"], area.width,
+                          area.height)
+        x, y = int(area.x + x), int(area.y + y)
+        if area.collidepoint(x, y):
+            pygame.draw.circle(s, ORANGE, (x, y), radius + 6, 3)
+            label = f.value_sm.render(sel["name"], True, ORANGE)
+            lx = max(area.x + 6,
+                     min(x + 14, area.right - label.get_width() - 6))
+            ly = max(area.y + 6, y - 26)
+            bg = pygame.Rect(lx - 5, ly - 3,
+                             label.get_width() + 10,
+                             label.get_height() + 6)
+            shade = pygame.Surface(bg.size, pygame.SRCALPHA)
+            shade.fill((10, 16, 28, 220))
+            s.blit(shade, bg.topleft)
+            s.blit(label, (lx, ly))
+    # center crosshair
+    mx, my = area.centerx, area.centery
+    pygame.draw.line(s, ORANGE, (mx - 12, my), (mx + 12, my), 2)
+    pygame.draw.line(s, ORANGE, (mx, my - 12), (mx, my + 12), 2)
+    # status overlay: zoom / filter / counts / center
+    filter_label = MAP_FILTERS[mv.filter_idx][1]
+    stat = ("zoom %d   %s: %d visible / %d   center %.4f, %.4f"
+            % (mv.zoom, filter_label, visible, len(pts),
+               mv.lat, mv.lon))
+    t = f.value_sm.render(stat, True, TEXT)
+    box = pygame.Rect(area.x + 12, area.y + 10,
+                      t.get_width() + 24, 36)
+    shade = pygame.Surface(box.size, pygame.SRCALPHA)
+    shade.fill((10, 16, 28, 225))
+    s.blit(shade, box.topleft)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    s.blit(t, (box.x + 12, box.y + 7))
+    if not mv.tiles.has_tiles():
+        msg = ("No offline tiles in maps/ — run "
+               "tools/download_map_tiles.py")
+        t = fit_text([f.md, f.sm], msg, area.width - 80, ORANGE)[0]
+        s.blit(t, (area.x + 40, area.y + 64))
+    # scale bar (nice round length near 120 px)
+    mpp = meters_per_pixel(mv.lat, mv.zoom)
+    nice = [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+            100000]
+    meters = min(nice, key=lambda m: abs(m / mpp - 120))
+    bar_w = int(meters / mpp)
+    bx, by = area.x + 16, area.bottom - 34
+    pygame.draw.rect(s, TEXT, (bx, by, bar_w, 5))
+    pygame.draw.rect(s, (10, 12, 16), (bx, by, bar_w, 5), 1)
+    scale_txt = "%d m" % meters if meters < 1000 \
+        else "%g km" % (meters / 1000.0)
+    st = f.value_sm.render(scale_txt, True, (30, 34, 42))
+    pygame.draw.rect(s, (235, 240, 248, 200),
+                     (bx - 4, by - 27, st.get_width() + 8, 24))
+    s.blit(st, (bx, by - 24))
+    # attribution (required by the OSM tile policy / ODbL)
+    attr = f.mono_sm.render("OpenFreeMap © OpenMapTiles · © OpenStreetMap", True,
+                            (30, 34, 42))
+    bg = pygame.Rect(area.right - attr.get_width() - 18,
+                     area.bottom - 30, attr.get_width() + 12, 24)
+    pygame.draw.rect(s, (235, 240, 248, 200), bg)
+    s.blit(attr, (bg.x + 6, bg.y + 3))
+    s.set_clip(None)
+    # nearest-point detail overlay
+    if mv.detail_open and sel is not None:
+        box = pygame.Rect(36, app.H - 46 - 118, app.W - 72, 106)
+        pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+        pygame.draw.rect(s, ORANGE, box, 2, border_radius=5)
+        s.blit(fit_text([f.lg, f.md], sel["name"],
+                        box.width - 40, TEXT)[0],
+               (box.x + 20, box.y + 8))
+        bits = [app.contacts.describe(sel),
+                "key %s" % sel["key"][:16],
+                _fmt_advert(sel["last_advert"])]
+        if sel["lat"] is not None:
+            bits.append("%.5f, %.5f" % (sel["lat"], sel["lon"]))
+        s.blit(fit_text(f.footer, "   ".join(bits),
+                        box.width - 40, MUTED)[0],
+               (box.x + 20, box.y + 56))
+        draw_footer(app, "[A/B] close details  [D-pad] pan  "
+                         "[Y] filter  [SEL+START] exit")
+    else:
+        draw_footer(app, "[D-pad] pan  [L1/R1/X] zoom  [Y] filter  "
+                         "[A] nearest  [B] back")
     flip()
 
 
@@ -1001,9 +1279,8 @@ def draw_contacts(app):
         bits.append("from %s" % book.origin["name"])
     s.blit(fit_text(f.footer, "   ".join(bits), box.width - 40,
                     MUTED)[0], (box.x + 20, box.y + 54))
-    draw_footer(app, "[D-pad up/down] select  [left/right] filter  "
-                     "[X] sort  [L1/R1] page  [B] back  "
-                     "[SEL+START] exit")
+    draw_footer(app, "[D-pad] select/filter  [A] map  [X] sort  "
+                     "[L1/R1] page  [B] back  [SEL+START] exit")
     flip()
 
 
@@ -1169,7 +1446,8 @@ HELP_ROWS = [
     ("B (short)", "marker on the waterfall / back (never exits)"),
     ("B (hold)", "spectrum zoom — left/right out/in, up/down floor, B done"),
     ("A", "menu: favorites, presets, tools, squelch, speed, help"),
-    ("A (MeshCore)", "contacts: left/right filter, up/down select, X sort"),
+    ("A (MeshCore)", "frame details (D-pad selects); hold A = contacts"),
+    ("Map (menu)", "offline tiles + nodes: pan, L1/R1/X zoom, Y filter, A nearest"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
@@ -1193,6 +1471,6 @@ def draw_help(app):
         d, _font = fit_text([f.sm, f.mono_sm], desc, box.width - 300,
                             TEXT)
         s.blit(d, (box.x + 272, y + 1))
-        y += 33
+        y += 30
     draw_footer(app, "[B] back to menu  [SEL+START] exit")
     flip()

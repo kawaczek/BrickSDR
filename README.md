@@ -79,18 +79,38 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   (preamble detection, CFO/STO synchronization, dechirp/FFT,
   deinterleave, Hamming, dewhitening, CRC-16) runs in the C helper
   `bin/bricksdr_meshcore` fed by `rtl_sdr` at 250 kS/s; L1/R1 adjusts
-  gain, A opens contacts, B returns to the menu.
+  gain, D-pad up/down selects a frame, A opens its details (all
+  sender/destination candidates from contacts, path with node
+  names, metrics, estimated airtime, raw/payload hex; D-pad
+  scrolls, B back), hold A opens contacts, B returns to the menu.
 - **MeshCore contacts** — with a local `meshcore-contacts.json` in
   the app folder, sender/destination/path hashes on the decoder
   screen resolve to node names with type and distance/position
   where known (ambiguous 1-byte hashes are labelled as such, never
-  guessed). The contacts screen (menu, or A in the decoder) lists
-  the nodes with a companion/repeater/room/sensor filter, name or
-  recent-first sort, and details for the selected node. The contact
+  guessed). The contacts screen (menu, or hold A in the decoder)
+  lists the nodes with a companion/repeater/room/sensor filter,
+  name or recent-first sort, and details for the selected node;
+  A there opens the map centered on the selected node. The contact
   file is your own network data: it is gitignored and never ships
   in this repo — see `meshcore-contacts.example.json` for the
   format and `tools/export_meshcore_contacts.py` to generate it
   from a MeshCore service `contacts.json`.
+- **MeshCore map (offline)** — local map tiles in `maps/` (OpenFreeMap vector
+  tiles rendered to PNG)
+  with the known nodes from `meshcore-contacts.json` plotted by
+  type (repeaters green by default; Y cycles
+  repeater/all/companion/room/sensor, companions blue, rooms
+  orange, sensors violet), the home/origin node (FG-ZAW01-RPT)
+  marked HOME, a scale bar and the OSM attribution. D-pad pans,
+  L1/R1 or X zooms (8–12), A shows the nearest point's details,
+  B goes back. No network is used on the device: download the
+  tiles once with `tools/download_map_tiles.py --zip` (zoom 8–10
+  for western Poland, 11 around contacts, 12 around Gorzów and
+  on contact tiles; missing tiles fall back to a scaled parent)
+  and copy `maps/tiles.zip` to the app folder (a single file —
+  loose tiles would waste ~150 MB of exFAT clusters). Tiles and contacts are
+  gitignored and never ship in this repo. OpenFreeMap © OpenMapTiles, data ©
+  OpenStreetMap contributors (ODbL).
 - **Band presets** in the menu: CB channel 20 AM 27.205 (edge of the R820T
   range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
   and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
@@ -117,7 +137,9 @@ Python package `bricksdr/` plus a small C helper for demodulation.
 | B (short) | marker on the waterfall / back from screens (never closes the app) |
 | B (hold >600 ms) | spectrum zoom: D-pad left/right out/in, up/down waterfall floor, B done |
 | A | menu: favorites, band presets, tools, squelch, waterfall speed, help |
-| A (MeshCore decoder) | contacts: D-pad left/right filter, up/down select, X sort, B back |
+| A (MeshCore decoder) | frame details (D-pad up/down selects the frame); hold A = contacts |
+| A (contacts) | map centered on the selected node |
+| Map | D-pad pan, L1/R1 or X zoom, Y type filter, A nearest point, B back |
 | START | add current frequency to favorites |
 | MENU | record audio to WAV (press again to stop) |
 | SELECT | pause waterfall and audio (SELECT again resumes) |
@@ -178,6 +200,7 @@ bricksdr/            app package (modular, no monolith)
   adsb.py            ADS-B / Mode S decoder
   meshcore.py        MeshCore packet metadata + decoder pipeline
   contacts.py        MeshCore contact book (local JSON, name lookup)
+  mapview.py         offline OSM tiles + node points (map screen)
   procs.py           safe starting/killing of rtl_* processes
   ui.py              pygame screen drawing (SDR# style)
   app.py             main loop, states, buttons
@@ -187,6 +210,7 @@ native/bricksdr_meshcore.c C helper: MeshCore LoRa decoder
 bin/                 aarch64 binaries (see below)
 lib/                 aarch64 libraries
 licenses/            copyright files of third-party binaries
+tools/               contact export + offline tile download scripts
 docs/                screenshots
 ```
 

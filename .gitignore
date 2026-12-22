@@ -9,3 +9,4 @@ meshcore-contacts.json
 bricksdr.log
 *.csv
 .DS_Store
+maps/
