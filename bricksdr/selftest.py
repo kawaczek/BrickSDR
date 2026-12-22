@@ -1198,6 +1198,52 @@ def run_selftest(app):
              ok_wf_speed_x_exit, ok_wf_speed_menu,
              ok_wf_speed_state, ok_wf_speed_shots, push_ms))
 
+    # extra decoders: menu entries, generic screen render for
+    # every decoder with a synthetic frame, selection/details/map
+    menu_ids = [it.get("id") for it in app.menu_items()]
+    ext_ids = ["lorawan", "aprs", "pocsag", "ais", "acars",
+               "sonde", "noaa", "dmr", "meshtastic"]
+    ok_menu = all(i in menu_ids for i in ext_ids)
+    ok_screens = True
+    for ext_id in ext_ids + ["pocsag_scan"]:
+        app.ext_id = ext_id
+        dec = app.ext_info()["decoder"]
+        dec.frames = [{
+            "when": "12:00:00", "title": "TEST %s" % ext_id,
+            "detail": "synthetic frame for the selftest screen",
+            "freq_hz": 868_300_000, "lat": 52.7234,
+            "lon": 15.2451, "snr_db": 8.5, "crc_ok": True}]
+        dec.count = 1
+        dec.started_at = time.time() - 5
+        dec.error = ""
+        app.ext_sel_ref = None
+        app.state = "extdecoder"
+        try:
+            ui.draw_extdecoder(app)
+        except Exception as e:
+            ok_screens = False
+            print("selftest: extdecoder %s draw ERROR %r"
+                  % (ext_id, e))
+        dec.frames = []
+        dec.count = 0
+        dec.started_at = 0.0
+    app.ext_id = "aprs"
+    dec = app.ext_info()["decoder"]
+    dec.frames = [{"when": "12:00:01", "title": "SQ3TST-9",
+                   "detail": "position", "lat": 52.7234,
+                   "lon": 15.2451, "crc_ok": True}]
+    app.open_ext_map()
+    ok_ext_map = app.state == "map" and \
+        app.map_view.route["points"][0]["lat"] == 52.7234
+    app.state = "extdecoder"
+    dec.frames = []
+    app.ext_id = None
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-extdecoder.png")
+    print("selftest: ext decoders menu=%s screens=%s map=%s -> "
+          "/tmp/bricksdr-selftest-extdecoder.png"
+          % (ok_menu, ok_screens, ok_ext_map))
+
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)
     app.stop_stream()

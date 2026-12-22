@@ -832,6 +832,85 @@ def draw_adsb(app):
     flip()
 
 
+def draw_extdecoder(app):
+    """Generic frame-list screen for the extra decoders
+    (LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR/Meshtastic):
+    newest first, D-pad selection, A details, Y map when the
+    frame carries a position, L1/R1 gain, B back to the menu."""
+    info = app.ext_info()
+    dec = info["decoder"]
+    draw_header(app, info["subtitle"])
+    s, f = app.screen, app.fonts
+    extra = ""
+    if hasattr(dec, "status_text"):
+        try:
+            extra = "    " + dec.status_text()
+        except Exception:
+            extra = ""
+    stat = ("Listening: %d s    Frames: %d    Gain: %.1f dB%s"
+            % (dec.elapsed, dec.count, GAINS[app.gain_idx], extra))
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72, ACCENT)[0],
+           (36, 80))
+    log_stat = dec.logger.status() if getattr(dec, "logger", None) \
+        else "LOG off"
+    s.blit(fit_text([f.sm, f.mono_sm],
+                    info["hint"] + "   " + log_stat,
+                    app.W - 72, MUTED)[0], (36, 112))
+    if dec.error:
+        draw_error_box(app, info["title"] + " unavailable", dec.error,
+                       "[B] menu   [SEL+START] exit")
+        draw_footer(app, "[B] menu  [SEL+START] exit")
+        flip()
+        return
+    if not dec.frames:
+        s.blit(fit_text([f.lg, f.md],
+                        "Listening\u2026 waiting for frames",
+                        app.W - 96, MUTED)[0], (48, 190))
+        s.blit(fit_text([f.sm, f.mono_sm], info["wait"],
+                        app.W - 96, MUTED)[0], (48, 242))
+    rev = list(reversed(dec.frames))
+    sel = app.ext_selected()
+    sel_idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+    start = max(0, min(sel_idx - 2, len(rev) - 6)) if rev else 0
+    y = 148
+    for frame in rev[start:start + 6]:
+        if y > app.H - 140:
+            break
+        rect = pygame.Rect(36, y, app.W - 72, 84)
+        pygame.draw.rect(s, PANEL_SEL if frame is sel else PANEL,
+                         rect, border_radius=5)
+        pygame.draw.rect(s, ACCENT if frame is sel else BORDER,
+                         rect, 3 if frame is sel else 1,
+                         border_radius=5)
+        ok = frame.get("crc_ok", True)
+        pygame.draw.rect(s, GREEN if ok else RED, (36, y, 6, 84))
+        title = "%s   %s" % (frame.get("when", ""),
+                              frame.get("title", "?"))
+        if not ok:
+            title += "   CRC FAIL"
+        s.blit(fit_text([f.md, f.sm], title, app.W - 72 - 48,
+                        TEXT if ok else ORANGE)[0], (60, y + 6))
+        s.blit(fit_text(f.footer, frame.get("detail", ""),
+                        app.W - 72 - 48, MUTED)[0], (60, y + 38))
+        parts = []
+        if frame.get("freq_hz"):
+            parts.append("%.4f MHz" % (frame["freq_hz"] / 1e6))
+        if frame.get("lat") is not None and \
+                frame.get("lon") is not None:
+            parts.append("%.5f, %.5f" % (frame["lat"], frame["lon"]))
+        for key, fmt in (("snr_db", "SNR %.1f"),
+                         ("level_dbfs", "%.0f dBFS"),
+                         ("cfo_hz", "CFO %+d")):
+            if frame.get(key) is not None:
+                parts.append(fmt % frame[key])
+        s.blit(fit_text(f.footer, "  ".join(parts),
+                        app.W - 72 - 48, MUTED)[0], (60, y + 60))
+        y += 94
+    draw_footer(app, "[D-pad] select  [A] details  [Y] map  "
+                     "[L1/R1] gain  [B] menu  [SEL+START] exit")
+    flip()
+
+
 def draw_meshcore(app):
     """MeshCore decoder: LoRa SF8 frame list (metadata; channel
     and direct payloads are encrypted, adverts show the node)."""
@@ -849,7 +928,7 @@ def draw_meshcore(app):
     log_stat = dec.logger.status() if getattr(dec, "logger", None) \
         else "LOG off"
     s.blit(fit_text([f.sm, f.mono_sm],
-                    SF8/BW62.5/CR4/8 — known channels decrypt   "
+                    "SF8/BW62.5/CR4/8 — known channels decrypt   "
                     + log_stat,
                     app.W - 72, MUTED)[0], (36, 112))
     if dec.error:
@@ -1565,13 +1644,13 @@ HELP_ROWS = [
     ("A", "menu: favorites, presets, tools, squelch, speed, help"),
     ("A (MeshCore)", "frame details (D-pad selects); hold A = contacts"),
     ("Y (MeshCore)", "route map: sender > relays > dest, distances"),
+    ("Decoders (menu)", "LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR: A details, Y map"),
     ("Map (menu)", "offline tiles z8-17 + nodes: pan, L1/R1/X zoom, Y filter"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
     ("SELECT", "pause waterfall and audio (again resumes)"),
     ("SELECT + START", "exit the app"),
     ("Keyboard", "arrows, Enter/Z=A, Esc/X/B=B (hold B=zoom), W=Y"),
-    ("", "Q step/speed, A/S gain, ,/. bandwidth, F fav, R rec, [] SQL"),
 ]
 
 

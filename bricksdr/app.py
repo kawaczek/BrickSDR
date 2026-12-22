@@ -98,6 +98,14 @@ from .channels import ChannelBook
 from .framelog import recent_log_lines
 from .mapview import MapView
 from .meshcore import MeshcoreDecoder
+from .lorawan import LorawanDecoder, MeshtasticDecoder
+from .aprs import AprsDecoder
+from .pocsag import PocsagDecoder
+from .ais import AisDecoder
+from .acars import AcarsDecoder
+from .sonde import SondeDecoder
+from .noaa import NoaaDecoder
+from .dmr import DigitalDecoder
 from .route import build_route
 from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
@@ -188,6 +196,82 @@ class BrickSDR:
         self.meshcore = MeshcoreDecoder(self.contacts,
                                         self.channels)
         self.meshcore_sel_ref = None   # selected frame (dict) or None=newest
+        # extra decoders (LoRaWAN..Meshtastic): one generic screen,
+        # frames newest-last, daily JSONL log per decoder
+        self.ext_decoders = {
+            "lorawan": {
+                "title": "LoRaWAN decoder",
+                "subtitle": "LoRaWAN decoder 868 MHz (EU868 scan)",
+                "hint": "SF7-SF12 scan, payload encrypted - metadata",
+                "wait": "Opportunistic scan: a frame every few "
+                        "minutes with devices in earshot.",
+                "decoder": LorawanDecoder()},
+            "aprs": {
+                "title": "APRS decoder",
+                "subtitle": "APRS decoder 144.800 MHz",
+                "hint": "AFSK1200 positions/messages, Y = map",
+                "wait": "Ham APRS traffic comes in bursts; a VHF "
+                        "antenna helps a lot.",
+                "decoder": AprsDecoder()},
+            "pocsag": {
+                "title": "POCSAG decoder",
+                "subtitle": "POCSAG decoder 439.9875 MHz (DAPNET)",
+                "hint": "paging 512/1200/2400, RIC + message text",
+                "wait": "DAPNET pages are rare; coverage near "
+                        "Gorzow is unverified.",
+                "decoder": PocsagDecoder()},
+            "pocsag_scan": {
+                "title": "POCSAG scan",
+                "subtitle": "POCSAG scan (DAPNET + 466/465 MHz)",
+                "hint": "30 s dwell per channel, bursts can be missed",
+                "wait": "Scanning paging channels; a fixed channel "
+                        "is the reliable mode.",
+                "decoder": PocsagDecoder(), "scan": True},
+            "ais": {
+                "title": "AIS decoder",
+                "subtitle": "AIS decoder 161.975/162.025 MHz",
+                "hint": "ships: name, MMSI, position, speed; Y = map",
+                "wait": "Inland: Warta/Odra river traffic; coast "
+                        "needs tropo luck.",
+                "decoder": AisDecoder()},
+            "acars": {
+                "title": "ACARS decoder",
+                "subtitle": "ACARS decoder 131.525-131.850 MHz",
+                "hint": "aircraft messages: flight id, label, text",
+                "wait": "Aircraft overhead on EU SITA channels; "
+                        "131.725 is usually the busy one.",
+                "decoder": AcarsDecoder()},
+            "sonde": {
+                "title": "Radiosonde decoder",
+                "subtitle": "Radiosonde decoder 400-406 MHz",
+                "hint": "scan + RS41 GPS/altitude/temperature; Y = map",
+                "wait": "Sondes fly mornings/evenings; scanning "
+                        "400-406 MHz for a carrier.",
+                "decoder": SondeDecoder()},
+            "noaa": {
+                "title": "NOAA / Meteor",
+                "subtitle": "NOAA / Meteor satellites 137 MHz",
+                "hint": "Meteor LRPT detection, legacy NOAA APT lines",
+                "wait": "Needs a pass overhead and a 137 MHz "
+                        "antenna; scanning 137.1/137.62/137.9.",
+                "decoder": NoaaDecoder()},
+            "dmr": {
+                "title": "DMR/D-STAR/YSF decoder",
+                "subtitle": "Digital voice metadata (tuned freq)",
+                "hint": "DMR/D-STAR/YSF sync + metadata, no AMBE audio",
+                "wait": "Tune to a DMR/D-STAR/YSF repeater or "
+                        "hotspot frequency first.",
+                "decoder": DigitalDecoder(), "tuned_freq": True},
+            "meshtastic": {
+                "title": "Meshtastic decoder",
+                "subtitle": "Meshtastic decoder 869.525 MHz",
+                "hint": "EU868 LongFast SF11/BW250, payload encrypted",
+                "wait": "Meshtastic nodes in earshot only; shares "
+                        "869.525 with LoRaWAN RX2.",
+                "decoder": MeshtasticDecoder()},
+        }
+        self.ext_id = None
+        self.ext_sel_ref = None
         self.meshcore_detail_frame = None
         self.meshcore_detail_scroll = 0
         self._a_press_at = None        # A held in decoder (short/long)
@@ -1023,6 +1107,74 @@ class BrickSDR:
         if item is not None:
             self.apply_tuning_item(item)
 
+    # ---------- extra decoders ----------
+    def ext_info(self):
+        return self.ext_decoders[self.ext_id]
+
+    def ext_selected(self):
+        frames = self.ext_info()["decoder"].frames
+        if self.ext_sel_ref is not None and \
+                any(fr is self.ext_sel_ref for fr in frames):
+            return self.ext_sel_ref
+        return frames[-1] if frames else None
+
+    def ext_nav(self, dy):
+        rev = list(reversed(self.ext_info()["decoder"].frames))
+        if not rev:
+            return
+        sel = self.ext_selected()
+        idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+        idx = max(0, min(len(rev) - 1, idx - dy))
+        self.ext_sel_ref = rev[idx]
+
+    def ext_start(self, ext_id):
+        info = self.ext_decoders[ext_id]
+        dec = info["decoder"]
+        gain = GAINS[self.gain_idx]
+        if info.get("scan"):
+            ok = dec.start(gain, scan=True)
+        elif info.get("tuned_freq"):
+            ok = dec.start(gain, freq_hz=self.freq)
+        else:
+            ok = dec.start(gain)
+        return ok
+
+    def ext_stop_all(self):
+        for info in self.ext_decoders.values():
+            try:
+                info["decoder"].stop()
+            except Exception:
+                pass
+
+    def ext_detail_lines(self, frame):
+        lines = []
+        for key in sorted(frame):
+            val = frame[key]
+            if val in (None, "", [], {}):
+                continue
+            text = str(val)
+            if len(text) > 110:
+                text = text[:107] + "..."
+            lines.append("%s: %s" % (key, text))
+        return lines or ["(empty frame)"]
+
+    def open_ext_map(self):
+        frame = self.ext_selected()
+        if not frame or frame.get("lat") is None or \
+                frame.get("lon") is None:
+            self.toast("No position in this frame")
+            return
+        route = {"points": [{"name": frame.get("title", "?"),
+                             "lat": frame["lat"],
+                             "lon": frame["lon"],
+                             "role": "frame", "hash": "",
+                             "type": None}],
+                 "segments": [], "total_km": 0.0, "missing": [],
+                 "trail": [],
+                 "title": frame.get("title", "frame")}
+        self.map_view.open_route(route, "extdecoder")
+        self.state = "map"
+
     # ---------- menu jobs ----------
     def start_job(self, item):
         if item["kind"] == "fav_add":
@@ -1093,6 +1245,18 @@ class BrickSDR:
             return
         self.scanner.stop()
         self.stop_stream()
+        if item["kind"] == "extdecoder":
+            self.ext_id = item["id"]
+            if not self.ext_start(item["id"]):
+                self.show_text(
+                    self.ext_info()["title"] + " — error",
+                    ["Failed to start decoder:",
+                     self.ext_info()["decoder"].error])
+                return
+            self.job = item
+            self.ext_sel_ref = None
+            self.state = "extdecoder"
+            return
         if item["kind"] == "adsb":
             if not self.adsb.start(GAINS[self.gain_idx]):
                 self.show_text("ADS-B decoder — error",
@@ -1206,6 +1370,8 @@ class BrickSDR:
         self.decoder.stop()
         self.adsb.stop()
         self.meshcore.stop()
+        self.ext_stop_all()
+        self.ext_id = None
         self.state = "menu"
         self.dongle_ok, self.dongle_txt = dongle_status()
 
@@ -1218,6 +1384,7 @@ class BrickSDR:
         self.decoder.stop()
         self.adsb.stop()
         self.meshcore.stop()
+        self.ext_stop_all()
         self.scanner.stop()
         self.stop_stream()
         self.recorder.stop()
@@ -1248,6 +1415,11 @@ class BrickSDR:
             self.start_job(self.menu_items()[self.menu_sel])
         elif self.state == "meshcore":
             self.open_frame_detail()
+        elif self.state == "extdecoder":
+            frame = self.ext_selected()
+            if frame is not None:
+                self.show_text(self.ext_info()["title"] + " frame",
+                               self.ext_detail_lines(frame))
         elif self.state == "contacts":
             items = self.contacts_visible()
             center = None
@@ -1320,8 +1492,13 @@ class BrickSDR:
         elif self.state == "menu":
             self.state = "waterfall"
             self.start_stream(delay=0.05)
-        elif self.state in ("running", "decoder", "adsb", "meshcore"):
+        elif self.state in ("running", "decoder", "adsb", "meshcore",
+                            "extdecoder"):
             self.cancel_job()
+        elif self.state == "text" and self.ext_id and \
+                self.ext_info()["decoder"].started_at:
+            # back from frame details to the live decoder screen
+            self.state = "extdecoder"
         else:
             self.state = "menu"
             self.dongle_ok, self.dongle_txt = dongle_status()
@@ -1393,6 +1570,8 @@ class BrickSDR:
                 self.tune(dy * step)
         elif self.state == "meshcore" and dy:
             self.meshcore_nav(dy)
+        elif self.state == "extdecoder" and dy:
+            self.ext_nav(dy)
         elif self.state == "meshcore_detail" and dy:
             self.meshcore_detail_scroll = max(
                 0, self.meshcore_detail_scroll - dy * 3)
@@ -1445,12 +1624,18 @@ class BrickSDR:
         elif self.state in ("meshcore", "meshcore_detail") \
                 and btn == 7:
             self.open_route(self.state)        # Y: route map
-        elif self.state in ("adsb", "meshcore") and btn in (8, 9):
+        elif self.state == "extdecoder" and btn == 7:
+            self.open_ext_map()                # Y: position map
+        elif self.state in ("adsb", "meshcore", "extdecoder") \
+                and btn in (8, 9):
             # L1/R1 decoder gain (restarts the decoder pipeline)
             self.gain_idx = max(0, min(len(GAINS) - 1,
                                        self.gain_idx + (1 if btn == 9 else -1)))
             if self.state == "adsb":
                 self.adsb.start(GAINS[self.gain_idx])
+            elif self.state == "extdecoder":
+                self.ext_sel_ref = None
+                self.ext_start(self.ext_id)
             else:
                 self.meshcore_sel_ref = None
                 self.meshcore.start(GAINS[self.gain_idx])
@@ -1634,6 +1819,8 @@ class BrickSDR:
             ui.draw_adsb(self)
         elif self.state == "meshcore":
             ui.draw_meshcore(self)
+        elif self.state == "extdecoder":
+            ui.draw_extdecoder(self)
         elif self.state == "meshcore_detail":
             ui.draw_frame_detail(self)
         elif self.state == "map":
@@ -1675,6 +1862,8 @@ class BrickSDR:
                     self.adsb.poll_error()
                 if self.state in ("meshcore", "meshcore_detail"):
                     self.meshcore.poll_error()
+                if self.state == "extdecoder":
+                    self.ext_info()["decoder"].poll_error()
                 self.poll_scanner()
                 if self.state == "waterfall" and not self.tuning \
                         and not self.paused:

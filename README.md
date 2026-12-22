@@ -109,6 +109,39 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   list, in details and in the frame log; unknown channels stay
   encrypted metadata. The **MeshCore channels** menu item lists
   the database.
+- **More decoders** — a frame-list screen per protocol, all with
+  daily JSONL logs in `logs/` (gitignored), D-pad selection,
+  A = frame details, Y = offline map when the frame carries a
+  position, L1/R1 gain, B back to the menu. DSP runs in small C
+  helpers (`bin/bricksdr_lora`, `bricksdr_afsk`,
+  `bricksdr_ais_acars`, `bricksdr_sonde`, `bricksdr_noaa`,
+  `bricksdr_digital`), synthetic-tested; on-air reception
+  depends on antenna and local traffic:
+  - **LoRaWAN/TTN 868 MHz** — EU868 scan (8 channels x SF7-SF12,
+    weighted schedule, ~95 s cycle; one dongle hears one
+    channel/SF at a time, so this is opportunistic listening,
+    not a gateway): DevAddr, FCnt, FPort, JoinRequest EUIs;
+    payload encrypted, metadata only.
+  - **APRS 144.800 MHz** — AFSK1200 ham positions/messages,
+    weather, telemetry; positions on the map.
+  - **POCSAG paging** — DAPNET 439.9875 MHz fixed, plus a scan
+    mode (DAPNET + 466/465 MHz, 30 s dwell); RIC + message text,
+    512/1200/2400 baud, BCH correction.
+  - **AIS 161.975/162.025 MHz** — both ship channels at once:
+    name, MMSI, position, speed/course, nav status.
+  - **ACARS 131 MHz** — five EU airband channels in parallel:
+    flight id, label, message text.
+  - **Radiosondes 400-406 MHz** — scan + RS41 decode: serial,
+    GPS position/altitude, temperature/humidity after the
+    calibration subframes arrive.
+  - **NOAA / Meteor 137 MHz** — Meteor-M LRPT pass detection
+    and logging; legacy NOAA APT line/PNG decoding (NOAA-15/18/19
+    were decommissioned in 2025, so APT is opportunistic).
+  - **DMR / D-STAR / YSF** — digital-voice metadata at the
+    tuned frequency: sync, mode, colour code/slot (DMR);
+    voice is AMBE and is not decoded.
+  - **Meshtastic 869.525 MHz** — EU868 LongFast SF11/BW250
+    frames: node ids, hops, channel hash; payload encrypted.
 - **MeshCore contacts** — with a local `meshcore-contacts.json` in
   the app folder, sender/destination/path hashes on the decoder
   screen resolve to node names with type and distance/position
