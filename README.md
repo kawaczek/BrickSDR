@@ -24,7 +24,11 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   the 3×2 grid, A opens a group's list, and B returns to the tiles
   and then to the waterfall (which starts the stream), so MeshCore,
   the many decoders, scans/tools and settings each stay in their
-  own place. A on the waterfall reopens the tiles.
+  own place. A on the waterfall reopens the tiles. Every menu item
+  carries a plain-language line under its title — POCSAG is
+  "pagers", AIS is "ships and barges", ACARS is "airplanes texting
+  the ground" — with the technical details in a smaller line
+  below, so no decoder needs a glossary to pick.
 - **Highlighted digit** — left/right moves the highlight across the display
   digits, up/down changes the highlighted digit's value (step from 1 Hz to
   100 MHz, with carry). Holding the D-pad tunes smoothly.
@@ -158,8 +162,10 @@ Python package `bricksdr/` plus a small C helper for demodulation.
     and logging; legacy NOAA APT line/PNG decoding (NOAA-15/18/19
     were decommissioned in 2025, so APT is opportunistic).
   - **DMR / D-STAR / YSF** — digital-voice metadata at the
-    tuned frequency: sync, mode, colour code/slot (DMR);
-    voice is AMBE and is not decoded.
+    tuned frequency: sync, mode, color code/slot (DMR);
+    voice is AMBE and is not decoded. A call is logged only
+    after three syncs repeat at the protocol cadence, so
+    false syncs in noise never become fake calls.
   - **Meshtastic 869.525 MHz** — EU868 LongFast SF11/BW250
     frames: node ids, hops, channel hash; payload encrypted.
 - **MeshCore contacts** — with a local `meshcore-contacts.json` in

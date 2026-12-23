@@ -108,6 +108,7 @@ from .config import (BANDWIDTHS, BANDWIDTH_DEFAULT_IDX, BIN_DIR, FREQ_MAX,
 from .adsb import AdsbDecoder
 from .contacts import CONTACT_FILTERS, ContactBook
 from .decoder433 import Decoder433
+from .descriptions import ABOUT_BY_ID, apply_about
 from .channels import ChannelBook
 from .framelog import recent_log_lines
 from .identify import SignalIdentifier
@@ -219,70 +220,80 @@ class BrickSDR:
         self.ext_decoders = {
             "lorawan": {
                 "title": "LoRaWAN decoder",
-                "subtitle": "LoRaWAN decoder 868 MHz (EU868 scan)",
+                "subtitle": "LoRaWAN — IoT sensors 868 MHz",
+                "about": ABOUT_BY_ID["lorawan"],
                 "hint": "SF7-SF12 scan, payload encrypted - metadata",
                 "wait": "Opportunistic scan: a frame every few "
                         "minutes with devices in earshot.",
                 "decoder": LorawanDecoder()},
             "aprs": {
                 "title": "APRS decoder",
-                "subtitle": "APRS decoder 144.800 MHz",
+                "subtitle": "APRS — ham positions 144.800 MHz",
+                "about": ABOUT_BY_ID["aprs"],
                 "hint": "AFSK1200 positions/messages, Y = map",
                 "wait": "Ham APRS traffic comes in bursts; a VHF "
                         "antenna helps a lot.",
                 "decoder": AprsDecoder()},
             "pocsag": {
                 "title": "POCSAG decoder",
-                "subtitle": "POCSAG decoder 439.9875 MHz (DAPNET)",
+                "subtitle": "POCSAG — pagers 439.9875 MHz",
+                "about": ABOUT_BY_ID["pocsag"],
                 "hint": "paging 512/1200/2400, RIC + message text",
                 "wait": "DAPNET pages are rare; coverage near "
                         "Gorzow is unverified.",
                 "decoder": PocsagDecoder()},
             "pocsag_scan": {
                 "title": "POCSAG scan",
-                "subtitle": "POCSAG scan (DAPNET + 466/465 MHz)",
+                "subtitle": "POCSAG scan — pagers, hopping channels",
+                "about": ABOUT_BY_ID["pocsag_scan"],
                 "hint": "30 s dwell per channel, bursts can be missed",
                 "wait": "Scanning paging channels; a fixed channel "
                         "is the reliable mode.",
                 "decoder": PocsagDecoder(), "scan": True},
             "ais": {
                 "title": "AIS decoder",
-                "subtitle": "AIS decoder 161.975/162.025 MHz",
+                "subtitle": "AIS — ships and barges 162 MHz",
+                "about": ABOUT_BY_ID["ais"],
                 "hint": "ships: name, MMSI, position, speed; Y = map",
                 "wait": "Inland: Warta/Odra river traffic; coast "
                         "needs tropo luck.",
                 "decoder": AisDecoder()},
             "acars": {
                 "title": "ACARS decoder",
-                "subtitle": "ACARS decoder 131.525-131.850 MHz",
+                "subtitle": "ACARS — airplane texts 131 MHz",
+                "about": ABOUT_BY_ID["acars"],
                 "hint": "aircraft messages: flight id, label, text",
                 "wait": "Aircraft overhead on EU SITA channels; "
                         "131.725 is usually the busy one.",
                 "decoder": AcarsDecoder()},
             "sonde": {
                 "title": "Radiosonde decoder",
-                "subtitle": "Radiosonde decoder 400-406 MHz",
+                "subtitle": "Radiosondes — weather balloons 400-406",
+                "about": ABOUT_BY_ID["sonde"],
                 "hint": "scan + RS41 GPS/altitude/temperature; Y = map",
                 "wait": "Sondes fly mornings/evenings; scanning "
                         "400-406 MHz for a carrier.",
                 "decoder": SondeDecoder()},
             "noaa": {
                 "title": "NOAA / Meteor",
-                "subtitle": "NOAA / Meteor satellites 137 MHz",
+                "subtitle": "NOAA / Meteor — weather satellites 137",
+                "about": ABOUT_BY_ID["noaa"],
                 "hint": "Meteor LRPT detection, legacy NOAA APT lines",
                 "wait": "Needs a pass overhead and a 137 MHz "
                         "antenna; scanning 137.1/137.62/137.9.",
                 "decoder": NoaaDecoder()},
             "dmr": {
                 "title": "DMR/D-STAR/YSF decoder",
-                "subtitle": "Digital voice metadata (tuned freq)",
+                "subtitle": "DMR/D-STAR/YSF — digital voice, who calls",
+                "about": ABOUT_BY_ID["dmr"],
                 "hint": "DMR/D-STAR/YSF sync + metadata, no AMBE audio",
                 "wait": "Tune to a DMR/D-STAR/YSF repeater or "
                         "hotspot frequency first.",
                 "decoder": DigitalDecoder(), "tuned_freq": True},
             "meshtastic": {
                 "title": "Meshtastic decoder",
-                "subtitle": "Meshtastic decoder 869.525 MHz",
+                "subtitle": "Meshtastic — LoRa mesh chat 869.525",
+                "about": ABOUT_BY_ID["meshtastic"],
                 "hint": "EU868 LongFast SF11/BW250, payload encrypted",
                 "wait": "Meshtastic nodes in earshot only; shares "
                         "869.525 with LoRaWAN RX2.",
@@ -838,7 +849,7 @@ class BrickSDR:
             "title": "Help / button map", "kind": "help",
             "desc": "what every button does"})
         items.extend(func_items())
-        return items
+        return apply_about(items)
 
     def menu_tiles(self):
         return menu_tiles(self.all_menu_items())

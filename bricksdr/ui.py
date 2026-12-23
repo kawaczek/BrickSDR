@@ -703,36 +703,43 @@ def draw_menu(app, items, group=None):
     if group:
         color = group.get("color", ACCENT)
         pygame.draw.rect(s, color, (0, 66, app.W, 4))
-    per_page = 7
+    # 6 tall rows: title, plain-language "about" line, then the
+    # smaller technical desc — every line fit_text-shrunk, never
+    # wrapped or clipped
+    per_page = 6
     start = max(0, min(app.menu_sel - per_page // 2,
                        max(0, len(items) - per_page)))
     y = 84
     for i in range(start, min(start + per_page, len(items))):
         item = items[i]
-        rect = pygame.Rect(48, y, app.W - 96, 74)
+        rect = pygame.Rect(48, y, app.W - 96, 90)
         sel = i == app.menu_sel
         pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect,
                          border_radius=8)
         pygame.draw.rect(s, ACCENT if sel else BORDER, rect,
                          2 if sel else 1, border_radius=8)
         if sel:
-            pygame.draw.rect(s, ORANGE, (48, y, 6, 74))
+            pygame.draw.rect(s, ORANGE, (48, y, 6, 90))
             pygame.draw.polygon(s, TEXT,
-                                [(72, y + 24), (72, y + 50),
-                                 (94, y + 37)])
+                                [(72, y + 32), (72, y + 58),
+                                 (94, y + 45)])
         title_col = PEAK if item["kind"] == "favorite" and not sel else \
             (TEXT if sel else (201, 209, 217))
         title_text, _font = fit_text(
             [f.lg, f.md], item["title"], rect.width - 92, title_col)
-        s.blit(title_text, (116, y + 6))
-        desc_text, _font = fit_text(
-            [f.sm, f.mono_sm], item.get("desc", ""),
+        s.blit(title_text, (116, y + 5))
+        about_text, _font = fit_text(
+            [f.sm, f.mono_sm], item.get("about", ""),
             rect.width - 92,
-            (190, 220, 250) if sel else MUTED)
-        s.blit(desc_text, (116, y + 44))
-        y += 82
+            (190, 220, 250) if sel else (168, 188, 208))
+        s.blit(about_text, (116, y + 39))
+        desc_text, _font = fit_text(
+            [f.mono_sm], item.get("desc", ""),
+            rect.width - 92, MUTED)
+        s.blit(desc_text, (116, y + 64))
+        y += 98
     if len(items) > per_page:
-        track = pygame.Rect(app.W - 36, 84, 8, per_page * 82 - 8)
+        track = pygame.Rect(app.W - 36, 84, 8, per_page * 98 - 8)
         pygame.draw.rect(s, PANEL, track, border_radius=4)
         thumb_h = max(30, track.height * per_page // len(items))
         thumb_y = track.y + (track.height - thumb_h) * start // \
@@ -893,7 +900,7 @@ def draw_spectrum(app):
 
 
 def draw_decoder(app):
-    draw_header(app, "433.92 MHz decoder")
+    draw_header(app, "433 MHz — remotes and home sensors")
     s, f = app.screen, app.fonts
     dec = app.decoder
     stat = f.md.render("Listening: %d s      Frames: %d"
@@ -925,7 +932,7 @@ def draw_decoder(app):
 
 def draw_adsb(app):
     """ADS-B 1090 MHz decoder: aircraft list as in dump1090."""
-    draw_header(app, "ADS-B decoder 1090 MHz")
+    draw_header(app, "ADS-B — airplanes overhead 1090 MHz")
     s, f = app.screen, app.fonts
     dec = app.adsb
     planes = dec.store.list()
@@ -1002,7 +1009,8 @@ def draw_extdecoder(app):
     log_stat = dec.logger.status() if getattr(dec, "logger", None) \
         else "LOG off"
     s.blit(fit_text([f.sm, f.mono_sm],
-                    info["hint"] + "   " + log_stat,
+                    info.get("about", "") + "  ·  " + info["hint"]
+                    + "   " + log_stat,
                     app.W - 72, MUTED)[0], (36, 112))
     if dec.error:
         draw_error_box(app, info["title"] + " unavailable", dec.error,
@@ -1062,7 +1070,7 @@ def draw_extdecoder(app):
 def draw_meshcore(app):
     """MeshCore decoder: LoRa SF8 frame list (metadata; channel
     and direct payloads are encrypted, adverts show the node)."""
-    draw_header(app, "MeshCore decoder 869.618 MHz")
+    draw_header(app, "MeshCore — our LoRa mesh chat 869.618")
     s, f = app.screen, app.fonts
     dec = app.meshcore
     n_contacts = len(app.contacts) if getattr(app, "contacts", None) \

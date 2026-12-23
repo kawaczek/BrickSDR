@@ -30,9 +30,12 @@ Two layers:
      24, x^7+x^4+1 scrambler — JARL spec) is not FEC-decoded
      in v1; parse_dstar_header() parses the 41-byte header
      once something else (layer 2) recovers it.
-   Mode is reported only after a sync repeats at the expected
-   cadence or a second sync is seen, so one false pattern in
-   noise does not become a "call".
+   A call is reported only after CONFIRM_SYNCS syncs repeat at
+   the protocol cadence with a consistent signature (and the
+   channel level clears a floor in DigitalDecoder), so false
+   patterns in noise — seen live 2026-12-22 on 121.500 MHz AM,
+   jumping D-STAR/DMR with random colour codes — never become
+   a logged "call".
 
 2. Optional dsdccx (Debian arm64 package `dsdcc`, library
    libdsdcc1t64, built WITHOUT mbelib — exactly metadata-only):
@@ -75,6 +78,8 @@ except ImportError:                     # staging / standalone use
 
 SAMPLE_RATE = 240_000
 CALL_TIMEOUT_S = 3.0
+CONFIRM_SYNCS = 3        # coherent syncs before a call is logged
+LEVEL_FLOOR_DBFS = -50.0  # below this the channel is just silence
 
 DMR_SYNCS = {
     0x755FD7DF75F7: ("BS", "voice", None),
@@ -170,6 +175,9 @@ class DigitalParser:
         self.dstar_frames = 0
         self._call = None            # current call state dict
         self._last_sync_at = {}      # mode -> absolute dibit idx
+        self._pending = {}           # mode -> unconfirmed sync chain
+        self._confirmed_until = {}   # mode -> idx, call confirmed
+        self.suppressed = 0          # syncs held back as unproven
 
     # -- feeding ---------------------------------------------------
     def feed_dibits(self, packed, count=None):
@@ -242,11 +250,38 @@ class DigitalParser:
         ev.update(kw)
         return ev
 
+    def _confirm(self, mode, idx, signature, cadence, max_gap):
+        """(may_emit, just_confirmed, chain) for one sync hit.
+
+        A hit only counts toward confirmation when it lands on
+        the protocol cadence after the previous hit of the same
+        signature; random noise syncs do not line up three
+        times in a row.  Once confirmed, a call stays confirmed
+        while syncs keep arriving within max_gap."""
+        if idx <= self._confirmed_until.get(mode, -1):
+            self._confirmed_until[mode] = idx + max_gap
+            return True, False, CONFIRM_SYNCS
+        pend = self._pending.get(mode)
+        chain = 1
+        if pend and pend["signature"] == signature:
+            delta = idx - pend["last"]
+            steps = round(delta / cadence)
+            if 0 < delta <= max_gap and steps >= 1 and \
+                    abs(delta - steps * cadence) <= 2:
+                chain = pend["chain"] + 1
+        if chain >= CONFIRM_SYNCS:
+            self._pending.pop(mode, None)
+            self._confirmed_until[mode] = idx + max_gap
+            return True, True, chain
+        self._pending[mode] = {"signature": signature,
+                               "last": idx, "chain": chain}
+        self.suppressed += 1
+        return False, False, chain
+
     def _dmr_burst(self, idx, bits, info):
         source, kind, slot = info
         pos = (idx - self._dibit_base) * 2
         self.bursts += 1
-        self.mode = "DMR"
         # relative slot from burst cadence on a BS downlink:
         # bursts alternate slots every 144 dibits (incl. CACH)
         rel_slot = None
@@ -273,9 +308,14 @@ class DigitalParser:
         new_call = self._call is None or \
             self._call.get("mode") != "DMR" or \
             idx - self._call.get("_last_idx", 0) > 4800 * 2
+        may_emit, just_confirmed, chain = self._confirm(
+            "DMR", idx, (source, kind, slot, cc), 144, 144 * 8)
+        if may_emit:
+            self.mode = "DMR"
         events = []
-        if new_call or (cc is not None
-                        and cc != self._call.get("cc")):
+        if may_emit and (just_confirmed or new_call or
+                         (cc is not None
+                          and cc != self._call.get("cc"))):
             slot_txt = ("TS%d" % slot) if slot else \
                 ("slot %s (relative)" % "AB"[rel_slot or 0])
             detail = "%s %s %s" % (source, kind, slot_txt)
@@ -288,7 +328,8 @@ class DigitalParser:
             events.append(self._call_event(
                 "DMR", "DMR %s %s" % (source, kind), detail,
                 cc=cc, data_type=data_type, slot=slot,
-                rel_slot=rel_slot, source_kind=source, kind=kind))
+                rel_slot=rel_slot, source_kind=source, kind=kind,
+                syncs=chain))
         self._call = {"mode": "DMR", "_last_idx": idx,
                       "_rel_slot": rel_slot or 0, "cc": cc,
                       "_superframe_idx": idx, "_emb_cc": cc}
@@ -309,20 +350,24 @@ class DigitalParser:
 
     def _ysf_frame(self, idx):
         self.ysf_frames += 1
-        self.mode = "YSF"
         last = self._last_sync_at.get("YSF")
         self._last_sync_at["YSF"] = idx
         new_call = self._call is None or \
             self._call.get("mode") != "YSF" or \
             idx - self._call.get("_last_idx", 0) > 4800 * 2
         self._call = {"mode": "YSF", "_last_idx": idx}
-        if new_call:
+        may_emit, just_confirmed, chain = self._confirm(
+            "YSF", idx, ("YSF",), 480, 480 * 4)
+        if may_emit:
+            self.mode = "YSF"
+        if may_emit and (just_confirmed or new_call):
             return [self._call_event(
                 "YSF", "YSF C4FM",
                 "frame sync locked (100 ms frames); callsign "
                 "needs FICH/CSD decode or dsdccx",
                 cadence_ok=bool(last is not None
-                                and abs(idx - last - 480) <= 2))]
+                                and abs(idx - last - 480) <= 2),
+                syncs=chain)]
         return []
 
     # -- D-STAR (sign-bit stream) ----------------------------------
@@ -336,27 +381,39 @@ class DigitalParser:
             inv = word ^ 0xFFFFFF
             if _hamming(word, DSTAR_HEADER_SYNC) <= 2 or \
                     _hamming(inv, DSTAR_HEADER_SYNC) <= 2:
-                self.mode = "D-STAR"
+                inverted = _hamming(inv, DSTAR_HEADER_SYNC) \
+                    < _hamming(word, DSTAR_HEADER_SYNC)
+                may_emit, just_confirmed, chain = self._confirm(
+                    "D-STAR", idx, ("D-STAR", inverted),
+                    96, 96 * 42)
+                if may_emit:
+                    self.mode = "D-STAR"
+                    if just_confirmed:
+                        events.append(self._call_event(
+                            "D-STAR", "D-STAR header",
+                            "GMSK header sync; MY/UR/RPT need "
+                            "header FEC decode or dsdccx",
+                            inverted=inverted, syncs=chain))
                 self._call = {"mode": "D-STAR", "_last_idx": idx,
-                              "_inverted": _hamming(
-                                  inv, DSTAR_HEADER_SYNC)
-                              < _hamming(word, DSTAR_HEADER_SYNC)}
-                events.append(self._call_event(
-                    "D-STAR", "D-STAR header",
-                    "GMSK header sync; MY/UR/RPT need header FEC "
-                    "decode or dsdccx",
-                    inverted=self._call["_inverted"]))
+                              "_inverted": inverted}
                 idx += 24 + 660      # skip coded header
                 continue
             if _hamming(word, DSTAR_DATA_SYNC) <= 2 or \
                     _hamming(inv, DSTAR_DATA_SYNC) <= 2:
-                self.dstar_frames += 21
-                if self.mode != "D-STAR":
-                    self.mode = "D-STAR"
-                    events.append(self._call_event(
-                        "D-STAR", "D-STAR voice",
-                        "data sync locked (joined mid-call); "
-                        "callsigns in the missed header"))
+                inverted = _hamming(inv, DSTAR_DATA_SYNC) \
+                    < _hamming(word, DSTAR_DATA_SYNC)
+                may_emit, just_confirmed, chain = self._confirm(
+                    "D-STAR", idx, ("D-STAR", inverted),
+                    96, 96 * 42)
+                if may_emit:
+                    self.dstar_frames += 21
+                    if just_confirmed or self.mode != "D-STAR":
+                        self.mode = "D-STAR"
+                        events.append(self._call_event(
+                            "D-STAR", "D-STAR voice",
+                            "data sync locked (joined mid-call); "
+                            "callsigns in the missed header",
+                            syncs=chain))
                 self._call = {"mode": "D-STAR", "_last_idx": idx}
                 idx += 24
                 continue
@@ -604,6 +661,9 @@ class DigitalDecoder:
                 self.mode = self.parser.mode or self.mode
                 for event in events:
                     event["level_dbfs"] = self.level_dbfs
+                    if self.level_dbfs is not None and \
+                            self.level_dbfs < LEVEL_FLOOR_DBFS:
+                        continue   # silence cannot carry a call
                     self._emit(event)
         except OSError as e:
             self.error = str(e)
