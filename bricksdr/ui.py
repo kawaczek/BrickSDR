@@ -900,33 +900,79 @@ def draw_spectrum(app):
 
 
 def draw_decoder(app):
-    draw_header(app, "433 MHz — remotes and home sensors")
+    """433 MHz devices: device list (last values) on top, frame
+    list below with D-pad selection, A details, L1/R1 gain."""
+    draw_header(app, "433 MHz — remotes, weather, doorbells")
     s, f = app.screen, app.fonts
     dec = app.decoder
-    stat = f.md.render("Listening: %d s      Frames: %d"
-                       % (dec.elapsed, dec.count), True, ACCENT)
-    s.blit(stat, (36, 80))
-    if not dec.frames:
-        s.blit(f.lg.render("Listening… waiting for 433 MHz frames",
-                           True, MUTED), (48, 180))
-        s.blit(f.sm.render(
-            "Weather sensors, remotes, smart plugs, doorbells, TPMS — "
-            "press a remote or wait for a sensor.", True, MUTED),
-            (48, 232))
-    y = 124
-    for when, model, data in dec.frames[-7:]:
-        if y > app.H - 120:
-            break
-        rect = pygame.Rect(36, y, app.W - 72, 66)
+    stat = ("Listening: %d s    Frames: %d    Devices: %d    "
+            "Gain: %.1f dB" % (dec.elapsed, dec.count,
+                               len(dec.devices), GAINS[app.gain_idx]))
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72, ACCENT)[0],
+           (36, 80))
+    log_stat = dec.logger.status() if dec.logger else "LOG off"
+    s.blit(fit_text([f.sm, f.mono_sm],
+                    "EV1527 remotes, Nexus/Fine Offset weather, "
+                    "doorbells, switches, TPMS   " + log_stat,
+                    app.W - 72, MUTED)[0], (36, 112))
+    if dec.error:
+        draw_error_box(app, "433 MHz decoder unavailable", dec.error,
+                       "[B] menu   [SEL+START] exit")
+        draw_footer(app, "[B] menu  [SEL+START] exit")
+        flip()
+        return
+    devices = dec.device_list()
+    if not devices:
+        s.blit(fit_text([f.lg, f.md],
+                        "Listening\u2026 waiting for 433 MHz devices",
+                        app.W - 96, MUTED)[0], (48, 190))
+        s.blit(fit_text([f.sm, f.mono_sm],
+                        "Press a remote, wait for a weather sensor, "
+                        "or ring a wireless doorbell nearby.",
+                        app.W - 96, MUTED)[0], (48, 242))
+    y = 148
+    for dev in devices[:3]:
+        rect = pygame.Rect(36, y, app.W - 72, 62)
         pygame.draw.rect(s, PANEL, rect, border_radius=5)
         pygame.draw.rect(s, BORDER, rect, 1, border_radius=5)
-        pygame.draw.rect(s, GREEN, (36, y, 6, 66))
-        s.blit(f.md.render("%s   %s" % (when, model), True, GREEN),
-               (60, y + 6))
-        s.blit(fit_text([f.mono_sm], data, app.W - 72 - 48, TEXT)[0],
-               (60, y + 38))
-        y += 76
-    draw_footer(app, "[B] stop, back to menu  [SEL+START] exit")
+        pygame.draw.rect(s, GREEN, (36, y, 6, 62))
+        title = "%s   %s — %s" % (dev["when"], dev["model"],
+                                  dev["category"])
+        s.blit(fit_text([f.md, f.sm], title, app.W - 72 - 48,
+                        GREEN)[0], (60, y + 5))
+        detail = dev["detail"]
+        if dev.get("snr_db") is not None:
+            detail += "   SNR %.0f dB" % dev["snr_db"]
+        detail += "   x%d" % dev["count"]
+        s.blit(fit_text(f.footer, detail, app.W - 72 - 48,
+                        TEXT)[0], (60, y + 35))
+        y += 70
+    if devices:
+        s.blit(f.sm.render("Frames (newest first):", True, MUTED),
+               (36, y + 2))
+        y += 30
+    rev = list(reversed(dec.frames))
+    sel = app.decoder_selected()
+    sel_idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+    start = max(0, min(sel_idx - 1, len(rev) - 3)) if rev else 0
+    for frame in rev[start:start + 3]:
+        if y > app.H - 120:
+            break
+        rect = pygame.Rect(36, y, app.W - 72, 58)
+        pygame.draw.rect(s, PANEL_SEL if frame is sel else PANEL,
+                         rect, border_radius=5)
+        pygame.draw.rect(s, ACCENT if frame is sel else BORDER,
+                         rect, 3 if frame is sel else 1,
+                         border_radius=5)
+        s.blit(fit_text([f.md, f.sm],
+                        "%s   %s" % (frame.get("when", ""),
+                                     frame.get("title", "?")),
+                        app.W - 72 - 48, TEXT)[0], (60, y + 4))
+        s.blit(fit_text(f.footer, frame.get("detail", ""),
+                        app.W - 72 - 48, MUTED)[0], (60, y + 32))
+        y += 66
+    draw_footer(app, "[D-pad] select  [A] details  [L1/R1] gain  "
+                     "[B] menu  [SEL+START] exit")
     flip()
 
 
@@ -983,7 +1029,8 @@ def draw_adsb(app):
         s.blit(fit_text([f.mono_sm], "   ".join(parts),
                         app.W - 72 - 48, MUTED)[0], (60, y + 38))
         y += 76
-    draw_footer(app, "[L1/R1] gain  [B] stop, back to menu  [SEL+START] exit")
+    draw_footer(app, "[Y] airplanes on map  [L1/R1] gain  [B] menu  "
+                     "[SEL+START] exit")
     flip()
 
 
@@ -1375,7 +1422,8 @@ def draw_map(app):
     home marker, scale bar and OSM attribution.  Route mode
     (Y in the decoder) draws one frame's route instead."""
     mv0 = app.map_view
-    draw_header(app, "MeshCore route — offline map"
+    draw_header(app, mv0.live_title if mv0.live_provider
+                else "MeshCore route — offline map"
                 if mv0.route else "MeshCore map — offline")
     s, f = app.screen, app.fonts
     mv = app.map_view
@@ -1393,8 +1441,20 @@ def draw_map(app):
             if surf is not None:
                 s.blit(surf, (area.x + tx * TILE - left,
                               area.y + ty * TILE - top))
-    # contact points (route mode draws the route instead)
+    # contact points (route mode draws the route instead);
+    # live mode (ADS-B) draws moving points with trails
     pts = [] if mv.route else mv.points()
+    live = mv.live_provider is not None
+    if live:
+        for c in pts:
+            trail = c.get("trail") or []
+            if len(trail) > 1:
+                tpts = []
+                for tlat, tlon in trail:
+                    tx, ty = mv.project(tlat, tlon, area.width,
+                                        area.height)
+                    tpts.append((int(area.x + tx), int(area.y + ty)))
+                pygame.draw.lines(s, (90, 160, 220), False, tpts, 2)
     radius = 7 if mv.zoom >= 14 else 6 if mv.zoom >= 11 else 4
     visible = 0
     labeled = []
@@ -1406,11 +1466,17 @@ def draw_map(app):
                 and area.y - 8 <= y <= area.bottom + 8):
             continue
         visible += 1
-        pygame.draw.circle(s, TYPE_COLORS.get(c["type"], TEXT),
-                           (int(x), int(y)), radius)
+        col = PEAK if live else TYPE_COLORS.get(c["type"], TEXT)
+        pygame.draw.circle(s, col, (int(x), int(y)),
+                           radius + 2 if live else radius)
         pygame.draw.circle(s, (10, 12, 16), (int(x), int(y)),
-                           radius, 1)
-        if mv.zoom >= 14:
+                           radius + 2 if live else radius, 1)
+        if live and c.get("heading") is not None:
+            ang = math.radians(c["heading"] - 90)
+            hx = int(x + 22 * math.cos(ang))
+            hy = int(y + 22 * math.sin(ang))
+            pygame.draw.line(s, PEAK, (int(x), int(y)), (hx, hy), 3)
+        if mv.zoom >= 14 or live:
             labeled.append((c, int(x), int(y)))
     # node names at street zoom, collision-limited
     shown = []
@@ -1424,7 +1490,7 @@ def draw_map(app):
         _map_label(s, f, c["name"], x, y, area,
                    TYPE_COLORS.get(c["type"], TEXT))
     # home / origin marker (route mode labels it as a point)
-    home = None if mv.route else mv.home()
+    home = None if (mv.route or live) else mv.home()
     if home is not None:
         hx, hy = mv.project(home[0], home[1], area.width,
                             area.height)
@@ -1469,6 +1535,10 @@ def draw_map(app):
                    len(mv.route["points"])))
         if mv.route.get("trail"):
             stat += "   trail %d" % len(mv.route["trail"])
+    elif live:
+        stat = ("zoom %d   %d aircraft with position   "
+                "center %.4f, %.4f"
+                % (mv.zoom, len(pts), mv.lat, mv.lon))
     else:
         filter_label = MAP_FILTERS[mv.filter_idx][1]
         stat = ("zoom %d   %s: %d visible / %d   center %.4f, %.4f"
@@ -1520,16 +1590,22 @@ def draw_map(app):
         s.blit(fit_text([f.lg, f.md], sel["name"],
                         box.width - 40, TEXT)[0],
                (box.x + 20, box.y + 8))
-        bits = [app.contacts.describe(sel),
-                "key %s" % sel["key"][:16],
-                _fmt_advert(sel["last_advert"])]
+        if sel.get("kind") == "aircraft":
+            bits = [sel.get("detail", "")]
+        else:
+            bits = [app.contacts.describe(sel),
+                    "key %s" % sel["key"][:16],
+                    _fmt_advert(sel["last_advert"])]
         if sel["lat"] is not None:
             bits.append("%.5f, %.5f" % (sel["lat"], sel["lon"]))
         s.blit(fit_text(f.footer, "   ".join(bits),
                         box.width - 40, MUTED)[0],
                (box.x + 20, box.y + 56))
         draw_footer(app, "[A/B] close details  [D-pad] pan  "
-                         "[Y] filter  [SEL+START] exit")
+                         "[SEL+START] exit")
+    elif live:
+        draw_footer(app, "[D-pad] pan  [L1/R1/X] zoom  "
+                         "[A] nearest plane  [B] back to ADS-B")
     elif mv.route:
         draw_footer(app, "[D-pad] pan  [L1/R1/X] zoom  "
                          "[B] back to frame")
@@ -1801,9 +1877,10 @@ HELP_ROWS = [
     ("Menu D-pad", "tiles: move; group list: up/down; A open, B back"),
     ("A (MeshCore)", "frame details (D-pad selects); hold A = contacts"),
     ("Y (MeshCore)", "route map: sender > relays > dest, distances"),
-    ("Decoders tile", "LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR: A details, Y map"),
+    ("Decoders tile", "433/TPMS/ADS-B/LoRaWAN/APRS/POCSAG/AIS/ACARS/sonde/NOAA/DMR"),
+    ("Y (ADS-B)", "airplanes with trails on the offline map"),
     ("MeshCore tile", "decoder, contacts, offline map z8-17, channels, frame log"),
-    ("Tools tile", "Favorites scanner, Signal identifier, Band scans, dongle test"),
+    ("Tools tile", "activity scanner, identifier, IQ record, FM RDS scan/log, scans"),
     ("Start screen", "tile menu, silent; B opens the waterfall"),
     ("START", "add current frequency to favorites"),
     ("MENU", "record audio to WAV (press again to stop)"),
@@ -1907,4 +1984,200 @@ def draw_identify(app):
                          "[SEL+START] exit")
     else:
         draw_footer(app, "[B] back to Tools  [SEL+START] exit")
+    flip()
+
+
+def draw_actscan(app):
+    """Activity scanner screen: channel list with hits/last heard,
+    current channel highlighted, hold/search status on top.
+    The stream keeps running behind this screen."""
+    scan = app.scanner
+    draw_header(app, "Activity scanner — %s" % (scan.set_name or ""))
+    s, f = app.screen, app.fonts
+    now = time.time()
+    cur = scan.current() or {}
+    state_txt = "HOLDING - signal" if scan.holding else "searching"
+    snr_txt = ("SNR %.0f dB" % scan.last_snr
+               if scan.last_snr is not None else "SNR -")
+    stat = "%s   %s   %s   %s" % (
+        cur.get("title", "").lstrip("★ ").strip(), state_txt,
+        snr_txt,
+        "resumes after silence" if scan.holding
+        else "next in %.0f s" % max(1.0, scan.remaining(now)))
+    s.blit(fit_text([f.md, f.sm], stat, app.W - 72,
+                    GREEN if scan.holding else ACCENT)[0], (36, 80))
+    s.blit(fit_text([f.sm, f.mono_sm],
+                    "Stops where someone talks, resumes after "
+                    "2.5 s silence (45 s cap).", app.W - 72,
+                    MUTED)[0], (36, 112))
+    rows = scan.rows(now)
+    per_page = 7
+    start = max(0, min(scan.index - per_page // 2,
+                       max(0, len(rows) - per_page)))
+    y = 148
+    for row in rows[start:start + per_page]:
+        rect = pygame.Rect(36, y, app.W - 72, 62)
+        sel = row["current"]
+        pygame.draw.rect(s, PANEL_SEL if sel else PANEL, rect,
+                         border_radius=5)
+        pygame.draw.rect(s, ACCENT if sel else BORDER, rect,
+                         3 if sel else 1, border_radius=5)
+        if sel:
+            pygame.draw.rect(s, GREEN if scan.holding else ORANGE,
+                             (36, y, 6, 62))
+        freq_txt = fmt_freq(row["freq"]) if row["freq"] else ""
+        if freq_txt.split()[0] in row["title"]:
+            freq_txt = ""
+        title = "%s   %s %s" % (
+            ">" if sel else " ", row["title"], freq_txt)
+        s.blit(fit_text([f.md, f.sm], title, app.W - 72 - 48,
+                        TEXT if sel else (201, 209, 217))[0],
+               (60, y + 5))
+        heard = ("heard %d s ago" % row["heard_ago"]
+                 if row["heard_ago"] is not None else "not heard yet")
+        detail = "%s   stops: %d   %s" % (
+            row["mode"] or "off", row["hits"], heard)
+        s.blit(fit_text(f.footer, detail, app.W - 72 - 48,
+                        MUTED)[0], (60, y + 35))
+        y += 70
+    draw_toast(app)
+    draw_footer(app, "[D-pad] prev/next  [A] listen here  "
+                     "[B] stop, menu  [SEL+START] exit")
+    flip()
+
+
+def draw_iqrecord(app):
+    """IQ recording screen: file, elapsed/size vs limits, free
+    space.  B stops and saves."""
+    rec = app.iqrec
+    draw_header(app, "Record IQ — raw samples (.cu8)")
+    s, f = app.screen, app.fonts
+    box = pygame.Rect(48, 84, app.W - 96, app.H - 84 - 62)
+    pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    pygame.draw.circle(s, RED, (box.x + 44, box.y + 48), 14)
+    s.blit(f.lg.render("REC IQ", True, RED), (box.x + 72, box.y + 30))
+    y = box.y + 96
+    for line in rec.status_lines():
+        for wrapped in _wrap(line, box.width - 56, f.md)[:2]:
+            s.blit(fit_text([f.md, f.sm], wrapped,
+                            box.width - 56, TEXT)[0],
+                   (box.x + 28, y))
+            y += 36
+        y += 8
+    frac = min(1.0, rec.elapsed / 180.0)
+    bar = pygame.Rect(box.x + 28, box.bottom - 90,
+                      box.width - 56, 28)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    fill = pygame.Rect(bar.x + 3, bar.y + 3,
+                       int((bar.width - 6) * frac), bar.height - 6)
+    pygame.draw.rect(s, RED, fill, border_radius=4)
+    draw_toast(app)
+    draw_footer(app, "[B] stop and save  [SEL+START] exit")
+    flip()
+
+
+def draw_rds_scan(app):
+    """FM RDS scan: sweep progress, then visiting carriers and
+    collecting station names."""
+    scan = app.rds_scan
+    draw_header(app, "FM RDS station scan")
+    s, f = app.screen, app.fonts
+    box = pygame.Rect(48, 84, app.W - 96, app.H - 84 - 62)
+    pygame.draw.rect(s, SPEC_BG, box, border_radius=5)
+    pygame.draw.rect(s, BORDER, box, 1, border_radius=5)
+    if scan["phase"] == "sweep":
+        elapsed = time.time() - scan["visit_at"]
+        msg = "Sweeping FM 88-108 MHz… %d s / 30 s" % int(elapsed)
+        frac = min(elapsed / 30.0, 0.99)
+    elif scan["phase"] == "visit":
+        msg = ("Visiting carriers: %d / %d   now %s"
+               % (scan["idx"] + 1, len(scan["queue"]),
+                  fmt_freq(app.freq)))
+        frac = (scan["idx"] / float(len(scan["queue"]))
+                if scan["queue"] else 1.0)
+    elif scan["phase"] == "done":
+        msg = scan["error"] or (
+            "Done: %d new stations, %d in the RDS log"
+            % (scan["found"], len(app.station_log)))
+        frac = 1.0
+    else:
+        msg = "Idle"
+        frac = 0.0
+    s.blit(fit_text([f.lg, f.md], msg, box.width - 56, TEXT)[0],
+           (box.x + 28, box.y + 40))
+    bar = pygame.Rect(box.x + 28, box.y + 110, box.width - 56, 30)
+    pygame.draw.rect(s, DIGIT_BG, bar, border_radius=5)
+    pygame.draw.rect(s, BORDER, bar, 1, border_radius=5)
+    fill = pygame.Rect(bar.x + 3, bar.y + 3,
+                       int((bar.width - 6) * frac), bar.height - 6)
+    pygame.draw.rect(s, PANEL_SEL, fill, border_radius=4)
+    rds = app.waterfall.rds
+    if scan["phase"] == "visit":
+        live = "RDS here: %s" % (rds.ps or "searching…")
+        if rds.pi:
+            live += "  PI %s" % rds.pi
+        s.blit(fit_text([f.md, f.sm], live, box.width - 56,
+                        ACCENT)[0], (box.x + 28, box.y + 170))
+    stations = app.station_log.list()
+    y = box.y + 230
+    for st in stations[-6:]:
+        line = "%.1f MHz   %s   PI %s   %s" % (
+            st["freq"] / 1e6, st["ps"], st["pi"] or "-",
+            st["pty"])
+        s.blit(fit_text(f.footer, line, box.width - 56,
+                        MUTED)[0], (box.x + 28, y))
+        y += 30
+    draw_toast(app)
+    if scan["phase"] == "done":
+        draw_footer(app, "[A] station list  [B] menu  "
+                         "[SEL+START] exit")
+    else:
+        draw_footer(app, "[B] cancel scan  [SEL+START] exit")
+    flip()
+
+
+def draw_rds_log(app):
+    """Collected FM stations from RDS; A tunes to the selected."""
+    draw_header(app, "FM stations — RDS log")
+    s, f = app.screen, app.fonts
+    stations = app.station_log.list()
+    stat = "%d stations collected" % len(stations)
+    s.blit(f.md.render(stat, True, ACCENT), (36, 80))
+    if not stations:
+        s.blit(fit_text([f.lg, f.md],
+                        "No stations yet — run the FM RDS scan",
+                        app.W - 96, MUTED)[0], (48, 190))
+        s.blit(fit_text([f.sm, f.mono_sm],
+                        "Tools -> FM RDS station scan finds every "
+                        "carrier and learns its name.",
+                        app.W - 96, MUTED)[0], (48, 242))
+    per_page = 7
+    sel = max(0, min(app.rds_log_sel, len(stations) - 1)) \
+        if stations else 0
+    start = max(0, min(sel - per_page // 2,
+                       max(0, len(stations) - per_page)))
+    y = 124
+    for i in range(start, min(start + per_page, len(stations))):
+        st = stations[i]
+        rect = pygame.Rect(36, y, app.W - 72, 62)
+        is_sel = i == sel
+        pygame.draw.rect(s, PANEL_SEL if is_sel else PANEL, rect,
+                         border_radius=5)
+        pygame.draw.rect(s, ACCENT if is_sel else BORDER, rect,
+                         3 if is_sel else 1, border_radius=5)
+        title = "%.1f MHz   %s" % (st["freq"] / 1e6, st["ps"])
+        s.blit(fit_text([f.md, f.sm], title, app.W - 72 - 48,
+                        TEXT if is_sel else (201, 209, 217))[0],
+               (60, y + 5))
+        detail = "PI %s   %s   last %s   x%d" % (
+            st["pi"] or "-", st["pty"] or "RDS", st["when"],
+            st["count"])
+        s.blit(fit_text(f.footer, detail, app.W - 72 - 48,
+                        MUTED)[0], (60, y + 35))
+        y += 70
+    draw_toast(app)
+    draw_footer(app, "[D-pad] select  [A] tune  [B] menu  "
+                     "[SEL+START] exit")
     flip()

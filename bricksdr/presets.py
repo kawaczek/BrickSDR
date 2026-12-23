@@ -23,8 +23,8 @@ PRESETS = [
      "137.620 MHz — NOAA weather satellites"),
     ("2 m calling NFM", 145_500_000, "NFM", 12_500, None,
      "145.500 MHz — 2 m band FM calling frequency"),
-    ("Railway NFM", 150_575_000, "NFM", 12_500, None,
-     "around 150 MHz — railway, no guarantee of hitting a channel"),
+    ("Railway 150.575 NFM", 150_575_000, "NFM", 12_500, None,
+     "railway dispatchers and drivers, squelch on"),
     ("70 cm calling NFM", 433_500_000, "NFM", 12_500, None,
      "433.500 MHz — 70 cm band FM calling frequency"),
     ("433.92 remotes", 433_920_000, "off", None, None,
@@ -44,18 +44,42 @@ PRESETS = [
 # extra functions in the grouped menu
 MENU_FUNCS = [
     {"id": "scanner", "title": "Favorites scanner",
-     "desc": "hops through Favorites; 1.5 s silence, 6 s signal; "
-             "←→ manual, B stop", "kind": "scanner"},
+     "desc": "hops through Favorites; holds on activity, resumes "
+             "after silence; ←→ manual, B stop", "kind": "scanner"},
+    {"id": "actscan_fav", "title": "Activity scanner: Favorites",
+     "desc": "channel list + status: stops where someone talks, "
+             "resumes after 2.5 s silence", "kind": "actscan",
+     "set": "favorites"},
+    {"id": "actscan_voice", "title": "Activity scanner: voice bands",
+     "desc": "railway, PMR446, ham calling, aviation — stops on "
+             "activity, resumes after silence", "kind": "actscan",
+     "set": "voice"},
+    {"id": "iqrecord", "title": "Record IQ (.cu8)",
+     "desc": "raw samples at the tuned frequency to recordings/, "
+             "max 180 s / 384 MB, card headroom kept",
+     "kind": "iqrecord"},
+    {"id": "rds_scan", "title": "FM RDS station scan",
+     "desc": "sweeps FM, visits every carrier, collects station "
+             "names (PS/PI) into the RDS log", "kind": "rds_scan"},
+    {"id": "rds_log", "title": "FM stations (RDS log)",
+     "desc": "stations collected from RDS: frequency, name, PI; "
+             "A tunes to one", "kind": "rds_log"},
     {"id": "identify", "title": "Signal identifier",
      "desc": "what is transmitting here? 5 s capture at the tuned "
              "frequency: bandwidth, modulation, protocol guess",
      "kind": "identify"},
     {"id": "decoder433", "title": "433 MHz decoder",
-     "desc": "rtl_433 live — sensors, remotes, smart plugs, TPMS",
+     "desc": "rtl_433 live — EV1527 remotes, Nexus/Fine Offset "
+             "weather, doorbells, plugs, TPMS; device list + log",
      "kind": "decoder"},
     {"id": "adsb", "title": "ADS-B decoder 1090 MHz",
-     "desc": "Mode S aircraft: callsign, altitude, speed, position",
+     "desc": "Mode S aircraft: callsign, altitude, speed, "
+             "position; Y = airplanes on the offline map",
      "kind": "adsb"},
+    {"id": "tpms", "title": "TPMS tire sensors 433 MHz",
+     "desc": "car tire pressure sensors (Schrader/Toyota/Ford/"
+             "Renault...): sensor id, pressure, temperature",
+     "kind": "extdecoder"},
     {"id": "meshcore_decoder", "title": "MeshCore decoder 869.618",
      "desc": "LoRa SF8/BW62.5 frames live: names, type, hops, path, SNR",
      "kind": "meshcore"},

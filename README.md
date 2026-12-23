@@ -69,14 +69,20 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   to a WAV file in `recordings/` (48 kHz mono, date + frequency + mode in
   the file name), with a red ● REC indicator and elapsed time on screen.
   Recording continues across retunes.
-- **Last-settings memory** — frequency, mode, bandwidth, gain, step digit,
+- **Last-settings memory** — frequency, bandwidth, gain, step digit,
   squelch, zoom, waterfall floor and waterfall speed are saved to
-  `state.json` and restored at startup.
+  `state.json` and restored at startup. The app always starts
+  silent in the tile menu, and the waterfall starts in SPECTRUM
+  mode: the saved sound mode (WFM/NFM/AM) only returns when you
+  press Y, so the radio never plays by itself.
 - **S-meter** — SNR in the channel as S0–S9+ (4 dB per S unit) with a
   segmented bar and the channel level in dBFS, overlaid on the spectrum.
-- **Favorites scanner** (Tools) — hops through favorites: 1.5 s on
-  silence, 6 s on signal per entry, D-pad left/right to step
-  manually, B stops on the current one.
+- **Activity scanner** (Tools) — hops through favorites or the
+  voice bands (railway 150.575, PMR446, ham calling, aviation):
+  1.5 s on silence, holds while someone is actually transmitting,
+  resumes after 2.5 s of silence (45 s cap so FM cannot block it).
+  The scanner screen lists every channel with stops and last
+  heard; A listens on the current one, B stops.
 - **Signal identifier** (Tools) — "what is transmitting here?":
   captures 5 s of IQ at the tuned frequency (tuned 120 kHz high to
   dodge the RTL DC spike) and measures occupied bandwidth, centre
@@ -91,10 +97,30 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   869.3–869.9, 860–880, 430–440 and FM 88–108 MHz, plus the dongle
   test.
 - **ADS-B 1090 MHz decoder** — Mode S frames from `rtl_adsb`, CRC-24, a list
-  of aircraft: callsign, altitude, speed/heading, CPR position. An 868 MHz
+  of aircraft: callsign, altitude, speed/heading, CPR position.
+  Y puts the airplanes, with trails and heading ticks, on the
+  offline map while the decoder keeps running. An 868 MHz
   antenna is weak at 1090 MHz — a 1090 antenna helps for ADS-B.
-- **433 MHz decoder** — live `rtl_433`: weather sensors, remotes, sockets,
-  TPMS (191 protocols), frames as a readable list.
+- **433 MHz decoder** — live `rtl_433`: EV1527/SC226x remotes,
+  Nexus and Fine Offset weather sensors, doorbells, switches,
+  plugs and TPMS, classified in plain words with a device list
+  (last values per device), frame details on A and a daily
+  `logs/433-*.jsonl`. Frames under the SNR floor are dropped and
+  codeless EV1527 remotes must repeat their code 3x before they
+  count — noise does not get logged as a remote.
+- **TPMS tire sensors** (Decoders) — `rtl_433` restricted to the
+  TPMS protocol families (Schrader, Toyota, Ford, Renault,
+  Citroen, Hyundai, Porsche, Jansite...): sensor id, pressure
+  and temperature per wheel, daily `logs/tpms-*.jsonl`.
+- **Record IQ** (Tools) — raw samples at the tuned frequency
+  straight to `recordings/iq-*.cu8` (uint8 I/Q, opens in SDR#,
+  GQRX, Inspectrum) with a JSON sidecar; max 180 s / 384 MB and
+  512 MB of card headroom always kept.
+- **FM RDS station scan + log** (Tools) — sweeps 88–108 MHz,
+  visits every carrier and collects station names (PS/PI/PTY)
+  into the RDS station log (`logs/rds-*.jsonl`); stations heard
+  while listening normally are collected too, and A in the log
+  tunes straight to one.
 - **MeshCore decoder** — live LoRa frame list on 869.618 MHz
   (SF8 / BW 62.5 kHz / CR 4/8, private sync word 0x12): packet type,
   route, hop count and path, length, SNR, level and CFO.
@@ -133,41 +159,6 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   list, in details and in the frame log; unknown channels stay
   encrypted metadata. **MeshCore → MeshCore channels** lists
   the database.
-- **More decoders** — a frame-list screen per protocol, all with
-  daily JSONL logs in `logs/` (gitignored), D-pad selection,
-  A = frame details, Y = offline map when the frame carries a
-  position, L1/R1 gain, B back to the menu. DSP runs in small C
-  helpers (`bin/bricksdr_lora`, `bricksdr_afsk`,
-  `bricksdr_ais_acars`, `bricksdr_sonde`, `bricksdr_noaa`,
-  `bricksdr_digital`), synthetic-tested; on-air reception
-  depends on antenna and local traffic:
-  - **LoRaWAN/TTN 868 MHz** — EU868 scan (8 channels x SF7-SF12,
-    weighted schedule, ~95 s cycle; one dongle hears one
-    channel/SF at a time, so this is opportunistic listening,
-    not a gateway): DevAddr, FCnt, FPort, JoinRequest EUIs;
-    payload encrypted, metadata only.
-  - **APRS 144.800 MHz** — AFSK1200 ham positions/messages,
-    weather, telemetry; positions on the map.
-  - **POCSAG paging** — DAPNET 439.9875 MHz fixed, plus a scan
-    mode (DAPNET + 466/465 MHz, 30 s dwell); RIC + message text,
-    512/1200/2400 baud, BCH correction.
-  - **AIS 161.975/162.025 MHz** — both ship channels at once:
-    name, MMSI, position, speed/course, nav status.
-  - **ACARS 131 MHz** — five EU airband channels in parallel:
-    flight id, label, message text.
-  - **Radiosondes 400-406 MHz** — scan + RS41 decode: serial,
-    GPS position/altitude, temperature/humidity after the
-    calibration subframes arrive.
-  - **NOAA / Meteor 137 MHz** — Meteor-M LRPT pass detection
-    and logging; legacy NOAA APT line/PNG decoding (NOAA-15/18/19
-    were decommissioned in 2025, so APT is opportunistic).
-  - **DMR / D-STAR / YSF** — digital-voice metadata at the
-    tuned frequency: sync, mode, color code/slot (DMR);
-    voice is AMBE and is not decoded. A call is logged only
-    after three syncs repeat at the protocol cadence, so
-    false syncs in noise never become fake calls.
-  - **Meshtastic 869.525 MHz** — EU868 LongFast SF11/BW250
-    frames: node ids, hops, channel hash; payload encrypted.
 - **MeshCore contacts** — with a local `meshcore-contacts.json` in
   the app folder, sender/destination/path hashes on the decoder
   screen resolve to node names with type and distance/position
@@ -202,7 +193,7 @@ Python package `bricksdr/` plus a small C helper for demodulation.
   OpenStreetMap contributors (ODbL).
 - **Band presets** under the Bands tile: CB channel 20 AM 27.205 (edge of the R820T
   range — a curiosity, needs a long CB antenna), FM radio, aviation 121.500
-  and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway around 150 MHz,
+  and 124.000 AM, NOAA 137.620, 2 m calling 145.500, railway 150.575 NFM (dispatchers and drivers),
   70 cm calling 433.500, 433.92 remotes, PMR446 channel 1 and band center,
   868 band, MeshCore 869.618, ADS-B 1090.
 - USB speed detection (at 12 Mb/s instead of 480 you get a
@@ -283,9 +274,12 @@ bricksdr/            app package (modular, no monolith)
   menu.py            grouped tile-menu model (categories/counts)
   sdr.py             rtl_sdr stream, FFT, waterfall, rtl_power CSV
   demod.py           WFM/NFM/AM audio (C helper / rtl_fm)
-  decoder433.py      rtl_433 — clean frames, no technical log
+  decoder433.py      rtl_433 devices: remotes/weather/doorbells + log
+  tpms.py            TPMS tire sensors (rtl_433 TPMS protocols)
   favorites.py       favorite frequencies (favorites.json)
-  scanner.py         favorites scanner
+  scanner.py         activity scanner (hold on signal, resume on silence)
+  iqrecord.py        raw IQ recording to .cu8 with size/space limits
+  rdslog.py          FM station log from RDS + FM peak picker
   identify.py        signal identifier (capture + protocol guess)
   rds.py             RDS display from the C helper
   adsb.py            ADS-B / Mode S decoder

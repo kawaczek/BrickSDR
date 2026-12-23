@@ -69,6 +69,7 @@ MESHCORE_IDS = {
 DECODER_IDS = {
     "decoder433",
     "adsb",
+    "tpms",
     "lorawan",
     "aprs",
     "pocsag",
@@ -83,6 +84,11 @@ DECODER_IDS = {
 
 TOOL_IDS = {
     "scanner",
+    "actscan_fav",
+    "actscan_voice",
+    "iqrecord",
+    "rds_scan",
+    "rds_log",
     "identify",
     "meshcore",       # MeshCore band scan (rtl_power), not the decoder
     "scan868",
@@ -108,7 +114,8 @@ def group_for_item(item):
         return "decoders"
     if kind in ("squelch", "waterfall_speed", "help"):
         return "settings"
-    if kind in ("scanner", "identify", "record", "scan", "test") \
+    if kind in ("scanner", "actscan", "iqrecord", "rds_scan",
+                "rds_log", "identify", "record", "scan", "test") \
             or item_id in TOOL_IDS:
         return "tools"
     # A future function should remain reachable even before its

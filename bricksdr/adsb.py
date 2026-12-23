@@ -169,7 +169,7 @@ class AircraftStore:
             "icao": msg["icao"], "callsign": "", "alt_ft": None,
             "speed_kt": None, "heading": None, "vert_fpm": None,
             "lat": None, "lon": None, "msgs": 0, "last": now,
-            "_even": None, "_odd": None,
+            "trail": [], "_even": None, "_odd": None,
         })
         ac["msgs"] += 1
         ac["last"] = now
@@ -186,6 +186,12 @@ class AircraftStore:
                                  newest_odd=od[2] >= ev[2])
                 if pos:
                     ac["lat"], ac["lon"] = pos
+                    trail = ac.setdefault("trail", [])
+                    if not trail or abs(trail[-1][0] - pos[0]) > 1e-4 \
+                            or abs(trail[-1][1] - pos[1]) > 1e-4:
+                        trail.append((round(pos[0], 5),
+                                      round(pos[1], 5)))
+                        del trail[:-40]
         return ac
 
     def list(self, now=None, max_age=120):
@@ -193,6 +199,30 @@ class AircraftStore:
         alive = [ac for ac in self.aircraft.values()
                  if now - ac["last"] <= max_age]
         return sorted(alive, key=lambda a: -a["last"])
+
+    def map_points(self, now=None):
+        """Live map points for the offline map (Y in the decoder):
+        one per aircraft with a CPR position, trail included."""
+        pts = []
+        for ac in self.list(now=now):
+            if ac["lat"] is None or ac["lon"] is None:
+                continue
+            name = ac["callsign"] or ac["icao"]
+            bits = []
+            if ac["alt_ft"] is not None:
+                bits.append("%d ft" % ac["alt_ft"])
+            if ac["speed_kt"] is not None:
+                bits.append("%d kt" % ac["speed_kt"])
+            if ac["heading"] is not None:
+                bits.append("heading %03d" % ac["heading"])
+            pts.append({
+                "name": name, "lat": ac["lat"], "lon": ac["lon"],
+                "type": None, "kind": "aircraft",
+                "detail": "  ".join(bits) or ac["icao"],
+                "trail": list(ac.get("trail") or []),
+                "heading": ac["heading"],
+            })
+        return pts
 
 
 class AdsbDecoder:

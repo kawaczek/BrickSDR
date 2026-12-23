@@ -128,7 +128,10 @@ from .demod import AudioDemod, helper_available
 from .favorites import Favorites, fmt_mhz, nearest_bandwidth_idx
 from .presets import func_items, preset_items
 from .recorder import Recorder
-from .scanner import FavoriteScanner
+from .scanner import FavoriteScanner, voice_channels
+from .tpms import TpmsDecoder
+from .iqrecord import IqRecorder
+from .rdslog import StationLog, fm_peaks
 from .state import load_state, save_state
 from .procs import kill_tree, spawn
 from .sdr import WaterfallStream, parse_rtl_power_csv
@@ -290,6 +293,16 @@ class BrickSDR:
                 "wait": "Tune to a DMR/D-STAR/YSF repeater or "
                         "hotspot frequency first.",
                 "decoder": DigitalDecoder(), "tuned_freq": True},
+            "tpms": {
+                "title": "TPMS decoder",
+                "subtitle": "TPMS — car tire sensors 433.92 MHz",
+                "about": ABOUT_BY_ID["tpms"],
+                "hint": "Schrader/Toyota/Ford/Renault...: id, "
+                        "pressure, temperature",
+                "wait": "Tire sensors chirp when wheels turn; "
+                        "parked cars are mostly quiet. A street "
+                        "or parking lot helps.",
+                "decoder": TpmsDecoder()},
             "meshtastic": {
                 "title": "Meshtastic decoder",
                 "subtitle": "Meshtastic — LoRa mesh chat 869.525",
@@ -308,6 +321,16 @@ class BrickSDR:
         self.map_view = MapView(self.contacts)
         self.scanner = FavoriteScanner()
         self.identifier = SignalIdentifier()
+        self.iqrec = IqRecorder()
+        self.station_log = StationLog()
+        self._rds_note_at = 0.0
+        self.rds_log_sel = 0
+        self.decoder_sel_ref = None
+        # FM RDS scan state machine (Tools): sweep -> visit peaks
+        self.rds_scan = {"phase": "idle", "queue": [], "idx": 0,
+                         "dwell_until": 0.0, "visit_at": 0.0,
+                         "found": 0, "proc": None, "csv": None,
+                         "error": ""}
 
         # Favorites (Frequency Manager) + toast message
         self.favorites = Favorites()
@@ -1152,7 +1175,7 @@ class BrickSDR:
             self.freq = target
             self.retune(delay=0.05)
 
-    def apply_tuning_item(self, item):
+    def apply_tuning_item(self, item, state="waterfall"):
         """Preset/favorite/scanner: freq + mode + bandwidth + gain at
         once, waterfall with sound, RDS cleared for the new station.
         Explicitly choosing a preset/favorite clears the pause."""
@@ -1173,7 +1196,7 @@ class BrickSDR:
             self.bandwidth_idx[item["mode"]] = \
                 nearest_bandwidth_idx(item["mode"], item["bandwidth"])
         self.waterfall.rds.clear(self.freq)
-        self.state = "waterfall"
+        self.state = state
         self.start_stream(delay=0.05)
 
     def center_snr_db(self):
@@ -1191,11 +1214,11 @@ class BrickSDR:
 
     def poll_scanner(self):
         if self.paused or not self.scanner.active \
-                or self.state != "waterfall":
+                or self.state not in ("waterfall", "actscan"):
             return
         item = self.scanner.poll(time.time(), self.center_snr_db())
         if item is not None:
-            self.apply_tuning_item(item)
+            self.apply_tuning_item(item, state=self.state)
 
     # ---------- extra decoders ----------
     def ext_info(self):
@@ -1290,6 +1313,159 @@ class BrickSDR:
                 return
         self.toast("Suggested decoder not in the menu")
 
+
+    # ---------- ADS-B map / activity scanner / IQ / RDS scan ----------
+    def open_adsb_map(self):
+        pts = self.adsb.store.map_points()
+        if not pts:
+            self.toast("No aircraft position yet - wait for CPR pair")
+            return
+        self.map_view.open_live(
+            "adsb", self.adsb.store.map_points,
+            "ADS-B airplanes - offline map", zoom=9)
+        self.state = "map"
+
+    def decoder_selected(self):
+        frames = self.decoder.frames
+        if self.decoder_sel_ref is not None and \
+                any(fr is self.decoder_sel_ref for fr in frames):
+            return self.decoder_sel_ref
+        return frames[-1] if frames else None
+
+    def decoder_nav(self, dy):
+        rev = list(reversed(self.decoder.frames))
+        if not rev:
+            return
+        sel = self.decoder_selected()
+        idx = next((i for i, fr in enumerate(rev) if fr is sel), 0)
+        idx = max(0, min(len(rev) - 1, idx - dy))
+        self.decoder_sel_ref = rev[idx]
+
+    def start_actscan(self, item):
+        if item.get("set") == "voice":
+            items = voice_channels()
+            name = "voice bands"
+        else:
+            items = self.favorites.menu_items()
+            name = "Favorites"
+        if not items:
+            self.toast("No favorites - add with START on the waterfall")
+            return
+        first = self.scanner.start(items, time.time(), set_name=name)
+        self.apply_tuning_item(first, state="actscan")
+        self.toast("Activity scanner: %s, %d channels"
+                   % (name, len(items)))
+
+    def start_iq_record(self):
+        self.stop_stream()
+        ok, msg = self.iqrec.start(self.freq, GAINS[self.gain_idx])
+        if not ok:
+            self.show_text("Record IQ - error",
+                           ["Could not start IQ recording:", msg])
+            return
+        self.state = "iqrecord"
+
+    def stop_iq_record(self):
+        msg = self.iqrec.stop()
+        if msg:
+            self.toast(msg)
+        self.state = "menu"
+
+    def start_rds_scan(self):
+        self.stop_stream()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        csv = os.path.join(OUT_DIR, "rds-scan-%s.csv" % stamp)
+        cmd = [os.path.join(BIN_DIR, "rtl_power"),
+               "-f", "88M:108M:100k", "-g", "40", "-i", "3",
+               "-e", "30", csv]
+        try:
+            proc = spawn(cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, env=tool_env())
+        except OSError as e:
+            self.show_text("FM RDS scan - error",
+                           ["Failed to start rtl_power:", str(e)])
+            return
+        self.rds_scan = {"phase": "sweep", "queue": [], "idx": 0,
+                         "dwell_until": 0.0, "visit_at": time.time(),
+                         "found": 0, "proc": proc, "csv": csv,
+                         "error": ""}
+        self.state = "rds_scan"
+
+    def cancel_rds_scan(self):
+        proc = self.rds_scan.get("proc")
+        if proc is not None:
+            kill_tree(proc)
+        self.rds_scan["proc"] = None
+        self.rds_scan["phase"] = "idle"
+        self.stop_stream()
+
+    def _rds_visit_next(self):
+        scan = self.rds_scan
+        if scan["idx"] >= len(scan["queue"]):
+            scan["phase"] = "done"
+            self.stop_stream()
+            return
+        freq = scan["queue"][scan["idx"]]
+        self.apply_tuning_item(
+            {"freq": freq, "mode": "WFM", "bandwidth": 200_000,
+             "gain_idx": None}, state="rds_scan")
+        scan["visit_at"] = time.time()
+        scan["dwell_until"] = time.time() + 5.0
+
+    def poll_rds_scan(self):
+        scan = self.rds_scan
+        if self.state != "rds_scan":
+            return
+        now = time.time()
+        if scan["phase"] == "sweep":
+            proc = scan["proc"]
+            if proc is None or proc.poll() is None:
+                return
+            scan["proc"] = None
+            spec = parse_rtl_power_csv(scan["csv"])
+            if spec is None:
+                scan["phase"] = "done"
+                scan["error"] = "FM sweep produced no data - dongle busy?"
+                return
+            freqs, peak, noise = spec
+            scan["queue"] = fm_peaks(freqs, peak, noise)
+            scan["idx"] = 0
+            scan["phase"] = "visit"
+            self._rds_visit_next()
+            return
+        if scan["phase"] != "visit":
+            return
+        rds = self.waterfall.rds
+        heard = bool(rds.ps and rds.pi)
+        if heard and now - scan["visit_at"] >= 1.5:
+            before = len(self.station_log)
+            self.station_log.note(self.freq, rds.ps, rds.pi,
+                                  rds.pty_name)
+            if len(self.station_log) > before:
+                scan["found"] += 1
+            scan["idx"] += 1
+            self._rds_visit_next()
+        elif now >= scan["dwell_until"]:
+            if rds.ps:
+                before = len(self.station_log)
+                self.station_log.note(self.freq, rds.ps, rds.pi,
+                                      rds.pty_name)
+                if len(self.station_log) > before:
+                    scan["found"] += 1
+            scan["idx"] += 1
+            self._rds_visit_next()
+
+    def poll_passive_rds(self):
+        """Collect RDS identities while listening normally."""
+        now = time.time()
+        if now - self._rds_note_at < 2.0:
+            return
+        rds = self.waterfall.rds
+        if self.state == "waterfall" and rds.ps:
+            self._rds_note_at = now
+            self.station_log.note(self.freq, rds.ps, rds.pi,
+                                  rds.pty_name)
+
     # ---------- menu jobs ----------
     def start_job(self, item):
         if item["kind"] == "fav_add":
@@ -1355,9 +1531,25 @@ class BrickSDR:
             if not items:
                 self.toast("No favorites — add with START on the waterfall")
                 return
-            first = self.scanner.start(items, time.time())
+            first = self.scanner.start(items, time.time(),
+                                       set_name="Favorites")
             self.apply_tuning_item(first)
             self.toast("Favorites scanner: %d entries" % len(items))
+            return
+        if item["kind"] == "actscan":
+            self.start_actscan(item)
+            return
+        if item["kind"] == "iqrecord":
+            self.scanner.stop()
+            self.start_iq_record()
+            return
+        if item["kind"] == "rds_scan":
+            self.scanner.stop()
+            self.start_rds_scan()
+            return
+        if item["kind"] == "rds_log":
+            self.rds_log_sel = 0
+            self.state = "rds_log"
             return
         self.scanner.stop()
         self.stop_stream()
@@ -1406,12 +1598,13 @@ class BrickSDR:
             self.state = "meshcore"
             return
         if item["kind"] == "decoder":
-            if not self.decoder.start():
+            if not self.decoder.start(GAINS[self.gain_idx]):
                 self.show_text("433 MHz decoder — error",
                                ["Failed to start rtl_433:",
                                 self.decoder.error])
                 return
             self.job = item
+            self.decoder_sel_ref = None
             self.state = "decoder"
             return
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1501,6 +1694,8 @@ class BrickSDR:
         self.meshcore.stop()
         self.ext_stop_all()
         self.identifier.stop()
+        self.iqrec.stop()
+        self.cancel_rds_scan()
         self.ext_id = None
         self.state = "menu"
         self.dongle_ok, self.dongle_txt = dongle_status()
@@ -1519,6 +1714,8 @@ class BrickSDR:
         self.scanner.stop()
         self.stop_stream()
         self.recorder.stop()
+        self.iqrec.stop()
+        self.cancel_rds_scan()
         self.save_state_now(force=True)
         with self._stream_cond:
             self._stream_cond.notify_all()
@@ -1559,6 +1756,32 @@ class BrickSDR:
                                self.ext_detail_lines(frame))
         elif self.state == "identify":
             self.open_identifier_suggestion()
+        elif self.state == "adsb":
+            self.open_adsb_map()
+        elif self.state == "decoder":
+            frame = self.decoder_selected()
+            if frame is not None:
+                self.show_text("433 MHz frame",
+                               self.ext_detail_lines(frame))
+        elif self.state == "actscan":
+            item = self.scanner.current()
+            self.scanner.stop()
+            if item is not None:
+                self.apply_tuning_item(item)
+                self.toast("Scanner stop: %s"
+                           % item["title"].lstrip("★ ").strip())
+        elif self.state == "rds_log":
+            stations = self.station_log.list()
+            if stations:
+                st = stations[max(0, min(len(stations) - 1,
+                                         self.rds_log_sel))]
+                self.apply_tuning_item(
+                    {"freq": st["freq"], "mode": "WFM",
+                     "bandwidth": 200_000, "gain_idx": None})
+        elif self.state == "rds_scan":
+            if self.rds_scan["phase"] == "done":
+                self.rds_log_sel = 0
+                self.state = "rds_log"
         elif self.state == "contacts":
             items = self.contacts_visible()
             center = None
@@ -1636,6 +1859,17 @@ class BrickSDR:
         elif self.state == "identify":
             self.identifier.stop()      # cancel capture / leave result
             self.state = "menu"         # back to the Tools group list
+        elif self.state == "actscan":
+            self.scanner.stop()
+            self.stop_stream()
+            self.state = "menu"
+        elif self.state == "iqrecord":
+            self.stop_iq_record()
+        elif self.state == "rds_scan":
+            self.cancel_rds_scan()
+            self.state = "menu"
+        elif self.state == "rds_log":
+            self.state = "menu"
         elif self.state in ("running", "decoder", "adsb", "meshcore",
                             "extdecoder"):
             self.cancel_job()
@@ -1643,6 +1877,9 @@ class BrickSDR:
                 self.ext_info()["decoder"].started_at:
             # back from frame details to the live decoder screen
             self.state = "extdecoder"
+        elif self.state == "text" and self.decoder.started_at \
+                and self.job and self.job.get("kind") == "decoder":
+            self.state = "decoder"
         else:
             self.state = "menu"
             self.dongle_ok, self.dongle_txt = dongle_status()
@@ -1716,6 +1953,20 @@ class BrickSDR:
             self.meshcore_nav(dy)
         elif self.state == "extdecoder" and dy:
             self.ext_nav(dy)
+        elif self.state == "decoder" and dy:
+            self.decoder_nav(dy)
+        elif self.state == "rds_log" and dy:
+            stations = self.station_log.list()
+            if stations:
+                self.rds_log_sel = max(
+                    0, min(len(stations) - 1,
+                           self.rds_log_sel - dy))
+        elif self.state == "actscan" and (dx or dy):
+            now = time.time()
+            item = self.scanner.next(now) if (dx > 0 or dy > 0) \
+                else self.scanner.prev(now)
+            if item is not None:
+                self.apply_tuning_item(item, state="actscan")
         elif self.state == "meshcore_detail" and dy:
             self.meshcore_detail_scroll = max(
                 0, self.meshcore_detail_scroll - dy * 3)
@@ -1780,6 +2031,14 @@ class BrickSDR:
             self.open_route(self.state)        # Y: route map
         elif self.state == "extdecoder" and btn == 7:
             self.open_ext_map()                # Y: position map
+        elif self.state == "adsb" and btn == 7:
+            self.open_adsb_map()               # Y: airplanes map
+        elif self.state == "decoder" and btn in (8, 9):
+            self.gain_idx = max(0, min(len(GAINS) - 1,
+                                       self.gain_idx
+                                       + (1 if btn == 9 else -1)))
+            self.decoder_sel_ref = None
+            self.decoder.start(GAINS[self.gain_idx])
         elif self.state in ("adsb", "meshcore", "extdecoder") \
                 and btn in (8, 9):
             # L1/R1 decoder gain (restarts the decoder pipeline)
@@ -1989,6 +2248,14 @@ class BrickSDR:
             ui.draw_help(self)
         elif self.state == "identify":
             ui.draw_identify(self)
+        elif self.state == "actscan":
+            ui.draw_actscan(self)
+        elif self.state == "iqrecord":
+            ui.draw_iqrecord(self)
+        elif self.state == "rds_scan":
+            ui.draw_rds_scan(self)
+        elif self.state == "rds_log":
+            ui.draw_rds_log(self)
 
     def run(self):
         atexit.register(self.cleanup)
@@ -2023,11 +2290,20 @@ class BrickSDR:
                     self.poll_job()
                 if self.state == "adsb":
                     self.adsb.poll_error()
+                if self.state == "decoder":
+                    self.decoder.poll_error()
                 if self.state in ("meshcore", "meshcore_detail"):
                     self.meshcore.poll_error()
                 if self.state == "extdecoder":
                     self.ext_info()["decoder"].poll_error()
                 self.poll_scanner()
+                self.poll_rds_scan()
+                self.poll_passive_rds()
+                if self.state == "iqrecord":
+                    msg = self.iqrec.poll()
+                    if msg:
+                        self.toast(msg)
+                        self.state = "menu"
                 if self.state == "waterfall" and not self.tuning \
                         and not self.paused:
                     if self.unified or MODES[self.mode_idx] == "off":

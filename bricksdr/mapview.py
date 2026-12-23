@@ -173,11 +173,14 @@ class MapView:
         self.detail_open = False
         self.return_to = "menu"
         self.route = None       # route dict (route.py) or None
+        self.live_provider = None   # callable -> live points (ADS-B)
+        self.live_title = ""
 
     def open(self, return_to, center=None):
         self.contacts.reload()
         self.return_to = return_to
         self.route = None
+        self.live_provider = None
         if center is not None:
             self.lat, self.lon = center
             if self.zoom < 13:
@@ -188,6 +191,23 @@ class MapView:
         self.detail_open = False
         self.selected = self.nearest()
 
+    def open_live(self, return_to, provider, title, zoom=9):
+        """Live-points mode (ADS-B aircraft): provider() returns
+        fresh point dicts (name/lat/lon/detail/trail) on every
+        draw, so planes move on the offline map while the decoder
+        keeps running behind it."""
+        self.return_to = return_to
+        self.route = None
+        self.live_provider = provider
+        self.live_title = title
+        self.detail_open = False
+        pts = provider()
+        if pts:
+            self.lat = sum(p["lat"] for p in pts) / len(pts)
+            self.lon = sum(p["lon"] for p in pts) / len(pts)
+        self.zoom = zoom
+        self.selected = self.nearest()
+
     def open_route(self, route, return_to, view_w=1024,
                    view_h=656):
         """Route mode: fit the route points (and advert trail)
@@ -195,6 +215,7 @@ class MapView:
         self.contacts.reload()
         self.return_to = return_to
         self.route = route
+        self.live_provider = None
         self.detail_open = False
         pts = [(p["lat"], p["lon"]) for p in route["points"]]
         pts += [(t["lat"], t["lon"]) for t in route.get("trail")
@@ -241,7 +262,10 @@ class MapView:
         return MAP_FILTERS[self.filter_idx][0]
 
     def points(self):
-        """Contacts with a position, honoring the type filter."""
+        """Contacts with a position, honoring the type filter
+        (or the live provider's points in ADS-B map mode)."""
+        if self.live_provider is not None:
+            return self.live_provider()
         ctype = self.filter_type()
         return [c for c in self.contacts.contacts
                 if c["lat"] is not None
@@ -273,8 +297,8 @@ class MapView:
                              if self.route else self.nearest())
 
     def cycle_filter(self):
-        if self.route:
-            return              # route mode: filter does not apply
+        if self.route or self.live_provider is not None:
+            return              # route/live mode: filter n/a
         self.filter_idx = (self.filter_idx + 1) % len(MAP_FILTERS)
         self.selected = self.nearest()
         self.detail_open = False

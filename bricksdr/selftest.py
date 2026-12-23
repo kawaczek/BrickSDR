@@ -391,7 +391,8 @@ def run_selftest(app):
     app.start_job({"kind": "scanner"})
     ok_scan_start = app.scanner.active and app.state == "waterfall" \
         and app.freq == favs.items[0]["freq"]
-    # silence: hops after 1.5 s; signal: holds 6 s
+    # silence: hops after 1.5 s; signal: holds while active,
+    # resumes after 2.5 s of silence
     app.waterfall.spec_line = [0.0] * 512
     app.waterfall.noise_db = 0.0
     app.waterfall.last_line_at = time.time()
@@ -405,7 +406,12 @@ def run_selftest(app):
     app.scanner.hop_at = time.time() - 7.0
     app.waterfall.last_line_at = time.time()
     app.poll_scanner()
-    ok_scan_dwell = app.scanner.index == 2
+    ok_scan_hold = app.scanner.index == 1 and app.scanner.holding
+    app.waterfall.spec_line[256] = 0.0      # signal ends
+    app.scanner.last_signal_at = time.time() - 3.0
+    app.waterfall.last_line_at = time.time()
+    app.poll_scanner()
+    ok_scan_dwell = ok_scan_hold and app.scanner.index == 2
     app.on_nav(1, 0)                        # manually next
     ok_scan_next = app.scanner.index == 3
     app.on_nav(-1, 0)                       # manually previous
@@ -1405,6 +1411,105 @@ def run_selftest(app):
     print("selftest: ext decoders menu=%s screens=%s map=%s -> "
           "/tmp/bricksdr-selftest-extdecoder.png"
           % (ok_menu, ok_screens, ok_ext_map))
+
+
+    # new features, synthetic: 433 devices/TPMS guards, ADS-B map,
+    # activity scanner screen, IQ recorder limits, RDS log/peaks
+    app.stop_stream()
+    _d433 = app.decoder
+    _d433.frames, _d433.devices, _d433.count = [], {}, 0
+    _d433.logger.start()
+    _f = _d433.feed({"model": "Nexus", "id": 123, "channel": 1,
+                     "temperature_C": 21.5, "humidity": 45,
+                     "battery_ok": 1, "mic": "CRC", "snr": 12.0})
+    _ev = {"model": "Generic Remote SC226x EV1527",
+           "code": 1234567, "snr": 15.0}
+    _ok_ev_gate = _d433.feed(_ev) is None and \
+        _d433.feed(_ev) is None and _d433.feed(_ev) is not None
+    _ok_433 = _f is not None and _ok_ev_gate and \
+        len(_d433.devices) == 2
+    app.state = "decoder"
+    ui.draw_decoder(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-433.png")
+    _d433.logger.close()
+    _tpms = app.ext_decoders["tpms"]["decoder"]
+    _tpms.frames, _tpms.devices, _tpms.count = [], {}, 0
+    _tpms.logger.start()
+    _ok_tpms = _tpms.feed({"model": "Nexus", "id": 1,
+                           "temperature_C": 20, "mic": "CRC",
+                           "snr": 10}) is None and \
+        _tpms.feed({"model": "Schrader TPMS", "id": "ABC123",
+                    "pressure_kPa": 240.0, "temperature_C": 18,
+                    "mic": "CRC", "snr": 11}) is not None
+    app.ext_id = "tpms"
+    app.state = "extdecoder"
+    ui.draw_extdecoder(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-tpms.png")
+    _tpms.logger.close()
+    app.ext_id = None
+    # ADS-B map with the synthetic aircraft from the vector test
+    app.open_adsb_map()
+    _ok_adsb_map = app.state == "map" and \
+        app.map_view.live_provider is not None
+    ui.draw_map(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-adsb-map.png")
+    app.on_back()
+    _ok_adsb_map = _ok_adsb_map and app.state == "adsb"
+    # activity scanner screen (voice set, synthetic hold)
+    _real_start2 = app.start_stream
+    app.start_stream = lambda delay=0.4: None
+    app.start_job({"kind": "actscan", "set": "voice",
+                   "title": "Activity scanner: voice bands"})
+    app.scanner.poll(time.time(), snr_db=25.0)
+    _ok_actscan = app.state == "actscan" and app.scanner.holding \
+        and app.freq == 150_575_000
+    ui.draw_actscan(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-actscan.png")
+    app.on_back()
+    _ok_actscan = _ok_actscan and not app.scanner.active
+    app.start_stream = _real_start2
+    # IQ recorder: status/limits render (no dongle capture here)
+    app.iqrec.freq_hz = 433_920_000
+    app.iqrec.sample_rate = 1_024_000
+    app.iqrec.gain_db = 40.2
+    app.iqrec.path = "/tmp/iq-selftest.cu8"
+    app.iqrec.started_at = time.time() - 12
+    app.state = "iqrecord"
+    ui.draw_iqrecord(app)
+    pygame.image.save(app.screen, "/tmp/bricksdr-selftest-iq.png")
+    app.iqrec.started_at = 0.0
+    # RDS station log + FM peaks + screens
+    from .rdslog import fm_peaks as _fm_peaks
+    app.station_log.note(100_700_000, "GORZOW", "321C", "pop")
+    app.station_log.note(99_600_000, "RMF FM", "3F43", "pop")
+    _freqs = [88 + i * 0.1 for i in range(201)]
+    _peak = [-80.0] * 201
+    _peak[127] = -30
+    _peak[50] = -35
+    _ok_rds = _fm_peaks(_freqs, _peak, -80) == \
+        [93_000_000, 100_700_000] and len(app.station_log) >= 2
+    app.state = "rds_log"
+    ui.draw_rds_log(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-rds-log.png")
+    app.rds_scan = {"phase": "done", "queue": [], "idx": 0,
+                    "dwell_until": 0.0, "visit_at": time.time(),
+                    "found": 2, "proc": None, "csv": None,
+                    "error": ""}
+    app.state = "rds_scan"
+    ui.draw_rds_scan(app)
+    pygame.image.save(app.screen,
+                      "/tmp/bricksdr-selftest-rds-scan.png")
+    print("selftest: new features 433=%s tpms=%s adsb_map=%s "
+          "actscan=%s rds=%s -> /tmp/bricksdr-selftest-433.png "
+          "/tmp/bricksdr-selftest-tpms.png "
+          "/tmp/bricksdr-selftest-adsb-map.png "
+          "/tmp/bricksdr-selftest-actscan.png "
+          "/tmp/bricksdr-selftest-iq.png "
+          "/tmp/bricksdr-selftest-rds-log.png"
+          % (_ok_433, _ok_tpms, _ok_adsb_map, _ok_actscan, _ok_rds))
 
     # ADS-B live: 10 s of rtl_adsb listening (no aircraft = OK,
     # an 868 antenna is weak at 1090; what matters: process alive, no error)

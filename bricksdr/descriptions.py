@@ -25,7 +25,9 @@ ABOUT_BY_ID = {
     "decoder433":
         "Remotes and home sensors: weather stations, plugs, TPMS",
     "adsb":
-        "Airplanes overhead: callsign, height, speed, position",
+        "Airplanes overhead: callsign, height, speed, map [Y]",
+    "tpms":
+        "Car tires talking: pressure and temperature per wheel",
     "lorawan":
         "IoT sensors and meters whispering to gateways (encrypted)",
     "aprs":
@@ -49,6 +51,16 @@ ABOUT_BY_ID = {
     # Tools group
     "scanner":
         "Hops through your Favorites and stops where someone talks",
+    "actscan_fav":
+        "Scanner with a channel list: who was heard, and when",
+    "actscan_voice":
+        "Railway, walkie-talkies, pilots: stops where someone talks",
+    "iqrecord":
+        "Save the raw radio signal to a file for later analysis",
+    "rds_scan":
+        "Find every FM station and learn its name automatically",
+    "rds_log":
+        "FM stations found so far, with names: pick one to listen",
     "identify":
         "What is this signal? Point at it and get a plain answer",
     "meshcore":
@@ -93,8 +105,8 @@ ABOUT_BY_PRESET = {
         "Weather satellites beeping as they pass overhead",
     "2 m calling NFM":
         "Ham radio meeting spot on the 2 m band",
-    "Railway NFM":
-        "Train drivers and dispatchers around 150 MHz",
+    "Railway 150.575 NFM":
+        "Railway dispatchers and train drivers on 150.575 MHz",
     "70 cm calling NFM":
         "Ham radio meeting spot on the 70 cm band",
     "433.92 remotes":
